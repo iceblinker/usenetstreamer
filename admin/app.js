@@ -22,6 +22,9 @@
   const tmdbLanguageHiddenInput = configForm.querySelector('[data-tmdb-language-hidden]');
   const tmdbLanguageCheckboxes = Array.from(configForm.querySelectorAll('input[data-tmdb-language-option]'));
   const tmdbLanguageSelector = configForm.querySelector('[data-tmdb-language-selector]');
+  const tmdbEnabledToggle = configForm.querySelector('input[name="TMDB_ENABLED"]');
+  const tmdbApiInput = configForm.querySelector('input[name="TMDB_API_KEY"]');
+  const tmdbTestButton = configForm.querySelector('button[data-test="tmdb"]');
   const versionBadge = document.getElementById('addonVersionBadge');
   const streamingModeSelect = document.getElementById('streamingModeSelect');
   const nativeModeNotice = document.getElementById('nativeModeNotice');
@@ -37,7 +40,7 @@
   let newznabPresets = [];
 
   const MAX_NEWZNAB_INDEXERS = 20;
-  const NEWZNAB_SUFFIXES = ['ENDPOINT', 'API_KEY', 'API_PATH', 'NAME', 'INDEXER_ENABLED', 'PAID'];
+  const NEWZNAB_SUFFIXES = ['ENDPOINT', 'API_KEY', 'API_PATH', 'NAME', 'INDEXER_ENABLED', 'PAID', 'PAID_LIMIT'];
 
   const managerSelect = configForm.querySelector('select[name="INDEXER_MANAGER"]');
   const newznabList = document.getElementById('newznab-indexers-list');
@@ -109,13 +112,30 @@
     return normalized;
   }
 
+  function setDisabledState(targets, disabled) {
+    if (!Array.isArray(targets)) return;
+    targets.forEach((target) => {
+      if (!target) return;
+      target.disabled = disabled;
+    });
+  }
+
   function populateForm(values) {
     const elements = configForm.querySelectorAll('input[name], select[name], textarea[name]');
     elements.forEach((element) => {
       const key = element.name;
       const rawValue = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : '';
       if (element.type === 'checkbox') {
-        element.checked = parseBool(rawValue);
+        if (key === 'TMDB_ENABLED' && rawValue === '') {
+          element.checked = false;
+        } else {
+          element.checked = parseBool(rawValue);
+        }
+      } else if (element.multiple) {
+        const selectedValues = rawValue ? rawValue.split(',').map(v => v.trim()).filter(v => v) : [];
+        Array.from(element.options).forEach(option => {
+          option.selected = selectedValues.includes(option.value);
+        });
       } else if (element.type === 'number' && rawValue === '') {
         element.value = '';
       } else {
@@ -132,6 +152,9 @@
       if (!key) return;
       if (element.type === 'checkbox') {
         payload[key] = element.checked ? 'true' : 'false';
+      } else if (element.multiple) {
+        const selected = Array.from(element.selectedOptions).map(opt => opt.value);
+        payload[key] = selected.join(',');
       } else {
         payload[key] = element.value != null ? element.value.toString() : '';
       }
@@ -183,15 +206,20 @@
 
   function normalizeQualityToken(value) {
     if (value === undefined || value === null) return null;
-    const token = String(value).trim().toLowerCase();
-    return token || null;
+    let token = String(value).trim().toLowerCase();
+    if (!token) return null;
+    if (token === '8k') return '4320p';
+    if (token === '4k') return '2160p';
+    if (token === 'uhd') return '2160p';
+    return token;
   }
 
   function syncQualityHiddenInput() {
     if (!qualityHiddenInput || qualityCheckboxes.length === 0) return;
     const selected = qualityCheckboxes
       .filter((checkbox) => checkbox.checked)
-      .map((checkbox) => checkbox.value);
+      .map((checkbox) => normalizeQualityToken(checkbox.value))
+      .filter(Boolean);
     qualityHiddenInput.value = selected.join(',');
   }
 
@@ -210,13 +238,22 @@
       .map((value) => normalizeQualityToken(value))
       .filter(Boolean);
     const allowed = new Set(tokens);
+    const matchesAllowed = (checkboxValue) => {
+      const value = (checkboxValue || '').toLowerCase();
+      if (allowed.has(value)) return true;
+      if (value === '8k' && allowed.has('4320p')) return true;
+      if (value === '4k' && allowed.has('2160p')) return true;
+      if (value === '4320p' && allowed.has('8k')) return true;
+      if (value === '2160p' && allowed.has('4k')) return true;
+      return false;
+    };
     if (allowed.size === 0) {
       qualityCheckboxes.forEach((checkbox) => {
         checkbox.checked = true;
       });
     } else {
       qualityCheckboxes.forEach((checkbox) => {
-        checkbox.checked = allowed.has(checkbox.value.toLowerCase());
+        checkbox.checked = matchesAllowed(checkbox.value);
       });
     }
     syncQualityHiddenInput();
@@ -400,6 +437,16 @@
             <input type="checkbox" data-field="PAID" />
             <span>I have a paid subscription with this indexer (use for health checks)</span>
           </label>
+          <label class="inline-select">
+            <span>Grab limit</span>
+            <select data-field="PAID_LIMIT" class="small-select" disabled>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+              <option value="6" selected>6</option>
+            </select>
+          </label>
         </div>
         <div class="row-controls">
           <button type="button" class="ghost" data-row-action="move-up">Move Up</button>
@@ -436,21 +483,33 @@
       </div>
     `;
 
-  const moveUpButton = row.querySelector('[data-row-action="move-up"]');
-  const moveDownButton = row.querySelector('[data-row-action="move-down"]');
-  const removeButton = row.querySelector('[data-row-action="remove"]');
-  const testButton = row.querySelector('[data-row-action="test"]');
-  const enabledToggle = row.querySelector('[data-field="INDEXER_ENABLED"]');
-  const paidToggle = row.querySelector('[data-field="PAID"]');
-  const apiKeyInput = row.querySelector('[data-field="API_KEY"]');
-  const apiKeyToggle = row.querySelector('[data-role="api-key-toggle"]');
-  const endpointInput = row.querySelector('[data-field="ENDPOINT"]');
+    const moveUpButton = row.querySelector('[data-row-action="move-up"]');
+    const moveDownButton = row.querySelector('[data-row-action="move-down"]');
+    const removeButton = row.querySelector('[data-row-action="remove"]');
+    const testButton = row.querySelector('[data-row-action="test"]');
+    const enabledToggle = row.querySelector('[data-field="INDEXER_ENABLED"]');
+    const paidToggle = row.querySelector('[data-field="PAID"]');
+    const apiKeyInput = row.querySelector('[data-field="API_KEY"]');
+    const apiKeyToggle = row.querySelector('[data-role="api-key-toggle"]');
+    const endpointInput = row.querySelector('[data-field="ENDPOINT"]');
+    const paidLimitSelect = row.querySelector('[data-field="PAID_LIMIT"]');
 
     if (moveUpButton) moveUpButton.addEventListener('click', () => moveNewznabRow(row, -1));
     if (moveDownButton) moveDownButton.addEventListener('click', () => moveNewznabRow(row, 1));
     if (removeButton) removeButton.addEventListener('click', () => removeNewznabRow(row));
     if (enabledToggle) enabledToggle.addEventListener('change', () => syncNewznabControls());
-    if (paidToggle) paidToggle.addEventListener('change', () => updateHealthPaidWarning());
+    if (paidToggle) {
+      paidToggle.addEventListener('change', () => {
+        updateHealthPaidWarning();
+        if (paidLimitSelect) {
+          const isPaid = paidToggle.checked;
+          paidLimitSelect.disabled = !isPaid;
+          if (isPaid && !paidLimitSelect.value) {
+            paidLimitSelect.value = '6';
+          }
+        }
+      });
+    }
     if (testButton) testButton.addEventListener('click', () => runNewznabRowTest(row));
     if (apiKeyToggle && apiKeyInput) {
       apiKeyToggle.addEventListener('click', () => {
@@ -463,6 +522,10 @@
     if (endpointInput) {
       endpointInput.addEventListener('input', () => refreshRowApiKeyLink(row));
       endpointInput.addEventListener('blur', () => refreshRowApiKeyLink(row));
+    }
+
+    if (paidLimitSelect && paidToggle && paidToggle.checked) {
+      paidLimitSelect.disabled = false;
     }
 
     return row;
@@ -726,13 +789,14 @@
     saveStatus.textContent = '';
 
     try {
-  const data = await apiRequest('/admin/api/config');
-  const values = data.values || {};
-  setAvailableNewznabPresets(data?.newznabPresets || []);
+      const data = await apiRequest('/admin/api/config');
+      const values = data.values || {};
+      setAvailableNewznabPresets(data?.newznabPresets || []);
       updateVersionBadge(data?.addonVersion);
       allowNewznabTestSearch = Boolean(data?.debugNewznabSearch);
       setupNewznabRowsFromValues(values);
       populateForm(values);
+      setupPatternPreview(); // Initialize preview with loaded values
       applyLanguageSelectionsFromHidden();
       applyQualitySelectionsFromHidden();
       applyTmdbLanguageSelectionsFromHidden();
@@ -743,10 +807,10 @@
       syncManagerControls();
       syncNewznabControls();
       configSection.classList.remove('hidden');
-  updateManifestLink(data.manifestUrl || '');
+      updateManifestLink(data.manifestUrl || '');
       runtimeEnvPath = data.runtimeEnvPath || null;
-  const baseMessage = 'Use the install buttons once HTTPS and your shared token are set.';
-  manifestDescription.textContent = baseMessage;
+      const baseMessage = 'Use the install buttons once HTTPS and your shared token are set.';
+      manifestDescription.textContent = baseMessage;
     } catch (error) {
       authError.textContent = error.message;
       authError.classList.remove('hidden');
@@ -765,6 +829,47 @@
       copyManifestStatus.textContent = '';
     }
   }
+
+  // ... (existing functions)
+
+
+  // Initialization
+  function init() {
+    const storedToken = getStoredToken();
+    if (storedToken) {
+      tokenInput.value = storedToken;
+    }
+
+    if (loadButton) {
+      loadButton.addEventListener('click', () => {
+        setStoredToken(tokenInput.value);
+        loadConfiguration().then(() => {
+          setupPatternPreview(); // Init preview after load
+        });
+      });
+    }
+
+    // ... other listeners ...
+    if (saveButton) saveButton.addEventListener('click', handleSave);
+
+    // If we have token, auto-load? No, explicit action is better for security awareness (or per existing logic).
+    // The existing logic doesn't auto-load.
+  }
+
+  // Hook into init
+  // To avoid rewriting init completely, I will just call init() at the end wrapped in existing logic?
+  // Wait, the file ends with `init(); })();`.
+  // I need to find the `init` function definition and append `setupPatternPreview` call inside `loadConfiguration` success path, OR just append `setupPatternPreview` elsewhere.
+  // Actually, I can just append `setupPatternPreview` logic and hook it up.
+
+  // Let's modify `loadConfiguration` to call `setupPatternPreview`?
+  // Or just call it.
+  // The easiest way is to rewrite `init` at the end of the file.
+  // Or better, since `loadConfiguration` populates the form, I should call it there.
+
+  // Actually, I will replace the end of the file.
+
+  // Let's find where `init` is defined. It is likely near the end.
 
   function setCopyButtonState(enabled) {
     if (!copyManifestButton) return;
@@ -907,7 +1012,7 @@
     const streamingMode = streamingModeSelect?.value || 'nzbdav';
     const managerValue = managerSelect.value || 'none';
     const managerFields = configForm.querySelectorAll('[data-manager-field]');
-    
+
     // In native mode, force manager to 'none' and hide manager options
     if (streamingMode === 'native') {
       managerFields.forEach((field) => field.classList.add('hidden'));
@@ -925,7 +1030,7 @@
   function syncStreamingModeControls() {
     const mode = streamingModeSelect?.value || 'nzbdav';
     const isNativeMode = mode === 'native';
-    
+
     // Show/hide native mode notice
     if (nativeModeNotice) {
       nativeModeNotice.classList.toggle('hidden', !isNativeMode);
@@ -934,12 +1039,12 @@
     if (easynewsHttpsWarning) {
       easynewsHttpsWarning.classList.toggle('hidden', !isNativeMode);
     }
-    
+
     // Hide NZBDav section in native mode
     if (nzbdavGroup) {
       nzbdavGroup.classList.toggle('hidden', isNativeMode);
     }
-    
+
     // In native mode, force manager to 'none' and disable the select
     if (indexerManagerGroup && managerSelect) {
       if (isNativeMode) {
@@ -961,7 +1066,7 @@
         if (existingHint) existingHint.remove();
       }
     }
-    
+
     syncManagerControls();
   }
 
@@ -991,7 +1096,14 @@
   }
 
   function syncTmdbLanguageControls() {
-    // Always visible now - no mode switching needed
+    const enabled = Boolean(tmdbEnabledToggle?.checked);
+    setDisabledState([tmdbApiInput, tmdbTestButton], !enabled);
+    tmdbLanguageCheckboxes.forEach((checkbox) => {
+      checkbox.disabled = !enabled;
+    });
+    if (tmdbLanguageSelector) {
+      tmdbLanguageSelector.classList.toggle('disabled', !enabled);
+    }
   }
 
   function syncNewznabControls() {
@@ -1024,7 +1136,7 @@
         method: 'POST',
         body: JSON.stringify({ values }),
       });
-  const manifestUrl = result?.manifestUrl || currentManifestUrl || '';
+      const manifestUrl = result?.manifestUrl || currentManifestUrl || '';
       if (manifestUrl) updateManifestLink(manifestUrl);
       const portChanged = Boolean(result?.portChanged);
       const manifestNote = manifestUrl ? `Manifest URL: ${manifestUrl}. ` : '';
@@ -1084,6 +1196,29 @@
     });
   });
 
+  const languageSearch = configForm.querySelector('input[data-search-target="nzb"]');
+  const tmdbLanguageSearch = configForm.querySelector('input[data-search-target="tmdb"]');
+
+  function setupLanguageSearch(searchInput, checkboxList) {
+    if (!searchInput || !checkboxList) return;
+    searchInput.addEventListener('input', () => {
+      const query = (searchInput.value || '').trim().toLowerCase();
+      checkboxList.forEach((input) => {
+        const label = input.closest('label');
+        if (!label) return;
+        const text = (label.textContent || '').trim().toLowerCase();
+        if (!query) {
+          label.style.display = '';
+        } else {
+          label.style.display = text.includes(query) ? '' : 'none';
+        }
+      });
+    });
+  }
+
+  setupLanguageSearch(languageSearch, languageCheckboxes);
+  setupLanguageSearch(tmdbLanguageSearch, tmdbLanguageCheckboxes);
+
   const managerPaidInputs = configForm.querySelectorAll('[name="NZB_TRIAGE_PRIORITY_INDEXERS"], [name="NZB_TRIAGE_HEALTH_INDEXERS"]');
   managerPaidInputs.forEach((input) => {
     input.addEventListener('input', updateHealthPaidWarning);
@@ -1127,6 +1262,13 @@
     });
   });
 
+  if (tmdbEnabledToggle) {
+    tmdbEnabledToggle.addEventListener('change', () => {
+      syncTmdbLanguageControls();
+      syncSaveGuard();
+    });
+  }
+
   if (easynewsToggle) {
     easynewsToggle.addEventListener('change', syncSaveGuard);
   }
@@ -1148,6 +1290,184 @@
       loadConfiguration();
     }
   }
+  function setupReleaseExclusions() {
+    const textarea = configForm.querySelector('textarea[name="NZB_RELEASE_EXCLUSIONS"]');
+    const exampleCategories = document.querySelectorAll('.example-category');
+
+    if (!textarea || exampleCategories.length === 0) return;
+
+    exampleCategories.forEach((category) => {
+      const codeBlock = category.querySelector('code');
+      if (!codeBlock) return;
+
+      const rawText = codeBlock.textContent || '';
+      const items = rawText.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+
+      // clear the code block and replace with clickable spans
+      codeBlock.innerHTML = '';
+      codeBlock.style.display = 'block'; // ensure it behaves like a container
+
+      items.forEach((item) => {
+        const span = document.createElement('span');
+        span.className = 'clickable-example';
+        span.textContent = item;
+        span.title = 'Click to add to exclusions';
+        span.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation(); // prevent closing details if inside one
+
+          const currentVal = textarea.value;
+          const currentItems = currentVal.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+
+          if (!currentItems.includes(item)) {
+            currentItems.push(item);
+            textarea.value = currentItems.join(', ');
+            // Trigger a visual feedback or flash the textarea
+            textarea.focus();
+            textarea.style.transition = 'box-shadow 0.2s ease';
+            textarea.style.boxShadow = '0 0 0 4px rgba(62, 180, 255, 0.3)';
+            setTimeout(() => {
+              textarea.style.boxShadow = '';
+            }, 300);
+          }
+        });
+        codeBlock.appendChild(span);
+      });
+    });
+  }
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {
+        // ignore service worker registration errors
+      });
+    });
+  }
+
+
+  function setupPatternPreview() {
+    const previewShortEl = document.getElementById('previewShortName');
+    const previewDescEl = document.getElementById('previewDescription');
+    const shortInput = configForm.querySelector('[name="NZB_DISPLAY_NAME_PATTERN"]');
+    const descInput = configForm.querySelector('textarea[name="NZB_NAMING_PATTERN"]');
+
+    if (!previewShortEl || !previewDescEl) return;
+
+    // Mixed Context: Flat keys + Nested objects
+    const mockData = {
+      // Nested (AIOStreams)
+      stream: {
+        proxied: true,
+        private: false,
+        resolution: '2160p',
+        upscaled: false,
+        quality: '4K',
+        encode: 'x265',
+        type: 'movie',
+        visualTags: ['HDR', 'DV'],
+        audioTags: ['Atmos', 'DDP5.1'],
+        audioChannels: ['5.1'],
+        seeders: 0,
+        size: 16535624089.6, // 15.4 GB in bytes
+        folderSize: 0,
+        indexer: 'NZBGeek',
+        languages: ['English'],
+        network: '',
+        filename: 'Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.H.265-FLUX.mkv',
+        message: 'I like turtles',
+        releaseGroup: 'FLUX',
+        shortName: 'NZBGeek',
+        cached: true,
+        instant: true,
+        health: '✅'
+      },
+      service: {
+        shortName: 'Usenet',
+        cached: true
+      },
+      addon: {
+        name: 'UsenetStreamer'
+      }
+    };
+
+    const defaultShortPattern = 'addon, instant, health, quality';
+    const defaultDescPattern = 'filename, source, codec, visual, audio, group, size, languages, indexer';
+
+    function buildPatternFromTokenList(rawPattern, variant, fallbackPattern) {
+      if (rawPattern && rawPattern.includes('{')) return rawPattern;
+      const normalizedList = String(rawPattern || '')
+        .replace(/\band\b/gi, ',')
+        .replace(/[;|]/g, ',');
+      const tokens = normalizedList
+        .split(',')
+        .map((token) => token.trim())
+        .filter(Boolean);
+      if (tokens.length === 0) return fallbackPattern;
+
+      const shortTokenMap = {
+        addon: '{addon.name}',
+        instant: '{stream.instant::istrue["⚡"||""]}',
+        health: '{stream.health::exists["{stream.health}"||""]}',
+        quality: '{stream.quality::exists["{stream.quality}"||""]}',
+        resolution: '{stream.resolution::exists["{stream.resolution}"||""]}',
+        source: '{stream.source::exists["{stream.source}"||""]}',
+        codec: '{stream.encode::exists["{stream.encode}"||""]}',
+        group: '{stream.releaseGroup::exists["{stream.releaseGroup}"||""]}',
+        size: '{stream.size::>0["{stream.size::bytes}"||""]}',
+        languages: '{stream.languages::join(" ")::exists["{stream.languages::join(\" \")}"||""]}',
+        indexer: '{stream.indexer::exists["{stream.indexer}"||""]}',
+        filename: '{stream.filename::exists["{stream.filename}"||""]}',
+        tags: '{tags::exists["{tags}"||""]}',
+      };
+
+      const longTokenMap = {
+        filename: '{stream.filename::exists["📄 {stream.filename}"||""]}',
+        source: '{stream.source::exists["🎥 {stream.source}"||""]}',
+        codec: '{stream.encode::exists["🎞️ {stream.encode}"||""]}',
+        resolution: '{stream.resolution::exists["🖥️ {stream.resolution}"||""]}',
+        visual: '{stream.visualTags::join(" | ")::exists["📺 {stream.visualTags::join(\" | \")}"||""]}',
+        audio: '{stream.audioTags::join(" ")::exists["🎧 {stream.audioTags::join(\" \")}"||""]}',
+        group: '{stream.releaseGroup::exists["👥 {stream.releaseGroup}"||""]}',
+        size: '{stream.size::>0["📦 {stream.size::bytes}"||""]}',
+        languages: '{stream.languages::join(" ")::exists["🌎 {stream.languages::join(\" \")}"||""]}',
+        indexer: '{stream.indexer::exists["🔎 {stream.indexer}"||""]}',
+        health: '{stream.health::exists["🧪 {stream.health}"||""]}',
+        instant: '{stream.instant::istrue["⚡ Instant"||""]}',
+        quality: '{stream.quality::exists["✨ {stream.quality}"||""]}',
+        tags: '{tags::exists["🏷️ {tags}"||""]}',
+      };
+
+      const map = variant === 'long' ? longTokenMap : shortTokenMap;
+      const parts = tokens.map((token) => map[token.toLowerCase()] || null).filter(Boolean);
+      if (parts.length === 0) return fallbackPattern;
+      return variant === 'long' ? parts.join('\n') : parts.join(' ');
+    }
+
+    function runPreview(pattern, defaultPattern) {
+      let effective = (pattern && typeof pattern === 'string' && pattern.trim().length > 0) ? pattern : defaultPattern;
+
+      // Use the advanced TemplateEngine for all patterns
+      const engine = new TemplateEngine(mockData);
+      return engine.render(effective);
+    }
+
+    function updatePreview() {
+      const shortPatternRaw = shortInput?.value || defaultShortPattern;
+      const descPatternRaw = descInput?.value || defaultDescPattern;
+      const shortPattern = buildPatternFromTokenList(shortPatternRaw, 'short', defaultShortPattern);
+      const descPattern = buildPatternFromTokenList(descPatternRaw, 'long', defaultDescPattern);
+
+      previewShortEl.textContent = runPreview(shortPattern, defaultShortPattern);
+      previewDescEl.textContent = runPreview(descPattern, defaultDescPattern);
+    }
+
+    if (shortInput) shortInput.addEventListener('input', updatePreview);
+    if (descInput) descInput.addEventListener('input', updatePreview);
+    updatePreview();
+  }
+
+  // Final Init Call
+  setupReleaseExclusions();
   syncHealthControls();
   syncSortingControls();
   syncStreamingModeControls();

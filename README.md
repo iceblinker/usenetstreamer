@@ -109,6 +109,8 @@
 mkdir -p ~/usenetstreamer-config
 docker run -d --restart unless-stopped \
   --name usenetstreamer \
+  --log-opt max-size=10m \
+  --log-opt max-file=1 \
   -p 7005:7005 \
   -e PORT=7005 \
   -e ADDON_SHARED_SECRET=super-secret-token \
@@ -127,6 +129,11 @@ services:
     restart: unless-stopped
     ports:
       - "7005:7005"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
     environment:
       PORT: 7005
       ADDON_SHARED_SECRET: super-secret-token
@@ -147,11 +154,20 @@ Then browse to `https://your-domain/super-secret-token/admin/` to enter your cre
 ### Source installation
 
 ```bash
+# Clone the repository
 git clone https://github.com/iceblinker/usenetstreamer.git
 cd usenetstreamer
+
+# Install dependencies and build the parser library
 npm install
-node server.js
+npm run build:parser
+
+# Start the server
+npm start
 ```
+
+> [!NOTE]
+> The `build:parser` step is required to compile the `@viren070/parse-torrent-title` submodule into a compatible CommonJS module used by the addon. If you didn't clone with `--recursive`, run `git submodule update --init --recursive` before building.
 
 Create `.env` (see `.env.example`) or, better, load `http://localhost:7000/<token>/admin/` to configure everything from the UI.
 

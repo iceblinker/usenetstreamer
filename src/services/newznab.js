@@ -1,9 +1,10 @@
 const externalApi = require('../utils/externalApi');
 const { parseStringPromise: parseXmlString } = require('xml2js');
 const { stripTrailingSlashes } = require('../utils/config');
+const { getRandomUserAgent } = require('../utils/userAgent');
 
 const MAX_NEWZNAB_INDEXERS = 20;
-const NEWZNAB_FIELD_SUFFIXES = ['ENDPOINT', 'API_KEY', 'API_PATH', 'NAME', 'INDEXER_ENABLED', 'PAID'];
+const NEWZNAB_FIELD_SUFFIXES = ['ENDPOINT', 'API_KEY', 'API_PATH', 'NAME', 'INDEXER_ENABLED', 'PAID', 'PAID_LIMIT'];
 const NEWZNAB_NUMBERED_KEYS = [];
 for (let i = 1; i <= MAX_NEWZNAB_INDEXERS; i += 1) {
   const idx = String(i).padStart(2, '0');
@@ -22,7 +23,7 @@ const XML_PARSE_OPTIONS = {
   // We rely on axios maxContentLength to prevent billion laughs / memory DoS.
 };
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 const DEBUG_BODY_CHAR_LIMIT = 1200;
 const NEWZNAB_TEST_LOG_PREFIX = '[NEWZNAB][TEST]';
 const BUILTIN_NEWZNAB_PRESETS = [
@@ -154,6 +155,14 @@ function parseBoolean(value, defaultValue = true) {
   return defaultValue;
 }
 
+function parsePaidLimit(value, fallback = 6) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const numeric = Number(String(value).trim());
+  if (!Number.isFinite(numeric)) return fallback;
+  const clamped = Math.min(6, Math.max(2, Math.floor(numeric)));
+  return clamped;
+}
+
 function normalizeApiPath(raw) {
   let value = toTrimmedString(raw) || '/api';
   if (!value.startsWith('/')) {
@@ -264,6 +273,8 @@ function buildIndexerConfig(source, idx, { includeEmpty = false } = {}) {
   const enabled = parseBoolean(enabledRaw, true);
   const paidRaw = source[`NEWZNAB_PAID_${key}`];
   const isPaid = parseBoolean(paidRaw, false);
+  const paidLimitRaw = source[`NEWZNAB_PAID_LIMIT_${key}`];
+  const paidLimit = isPaid ? parsePaidLimit(paidLimitRaw, 6) : null;
 
   const hasAnyValue = endpoint || apiKey || apiPathRaw || name || enabledRaw !== undefined;
   if (!hasAnyValue && !includeEmpty) {
@@ -284,6 +295,7 @@ function buildIndexerConfig(source, idx, { includeEmpty = false } = {}) {
     displayName,
     enabled,
     isPaid,
+    paidLimit,
     slug,
     dedupeKey: slug || `indexer-${key}`,
     baseUrl: normalizedEndpoint ? `${normalizedEndpoint}${apiPath}` : '',
@@ -318,8 +330,11 @@ function filterUsableConfigs(configs = [], { requireEnabled = true, requireApiKe
   });
 }
 
+<<<<<<< HEAD
 
 
+=======
+>>>>>>> upstream/master
 function applyTokenToParams(token, params) {
   if (!token || typeof token !== 'string') return;
   const match = token.match(/^\{([^:]+):(.*)\}$/);
@@ -346,19 +361,30 @@ function applyTokenToParams(token, params) {
       if (rawValue) params.ep = rawValue;
       break;
     default:
+      if (rawValue) {
+        params[key] = rawValue;
+      }
       break;
   }
 }
 
 function buildSearchParams(plan) {
   const params = {};
+<<<<<<< HEAD
 
+=======
+  
+>>>>>>> upstream/master
   // Determine if this is an ID-based search (has imdbid, tmdbid, or tvdbid tokens)
   const hasIdToken = Array.isArray(plan?.tokens) && plan.tokens.some(token => {
     const match = token?.match(/^\{([^:]+):/);
     return match && ['imdbid', 'tmdbid', 'tvdbid'].includes(match[1].trim().toLowerCase());
   });
+<<<<<<< HEAD
 
+=======
+  
+>>>>>>> upstream/master
   // For movie/TV searches:
   // - Use t=movie/tvsearch ONLY if we have ID tokens (imdbid, tmdbid, tvdbid)
   // - Otherwise use t=search with category filters (Newznab standard: https://newznab.readthedocs.io/en/latest/misc/api.html#predefined-categories)
@@ -381,6 +407,10 @@ function buildSearchParams(plan) {
   } else {
     params.t = 'search';
   }
+<<<<<<< HEAD
+=======
+  
+>>>>>>> upstream/master
   if (Array.isArray(plan?.tokens)) {
     plan.tokens.forEach((token) => applyTokenToParams(token, params));
   }
@@ -459,9 +489,16 @@ function isLikelyNzb(url) {
 
 function normalizeNewznabItem(item, config, { filterNzbOnly = true } = {}) {
   if (!item) return null;
+  const parsedGuid = parseGuid(item.guid || item.GUID);
   let downloadUrl = null;
+
+  // Prefer GUID when it already points at an NZB (SceneNZBs et al.)
+  if (parsedGuid && isLikelyNzb(parsedGuid)) {
+    downloadUrl = parsedGuid;
+  }
+
   const enclosure = item.enclosure;
-  if (enclosure) {
+  if (!downloadUrl && enclosure) {
     const enclosureTarget = Array.isArray(enclosure) ? enclosure[0] : enclosure;
     downloadUrl = enclosureTarget?.url || enclosureTarget?.href || enclosureTarget?.link;
     if (!downloadUrl && enclosureTarget?.guid) {
@@ -471,9 +508,8 @@ function normalizeNewznabItem(item, config, { filterNzbOnly = true } = {}) {
   if (!downloadUrl && item.link) {
     downloadUrl = item.link;
   }
-  if (!downloadUrl) {
-    const guid = parseGuid(item.guid || item.GUID);
-    if (guid) downloadUrl = guid;
+  if (!downloadUrl && parsedGuid) {
+    downloadUrl = parsedGuid;
   }
   if (!downloadUrl) return null;
 
@@ -485,12 +521,11 @@ function normalizeNewznabItem(item, config, { filterNzbOnly = true } = {}) {
   const sizeValue = attrMap.size || attrMap.filesize || attrMap['contentlength'] || item.size || item.Size;
   const publishDate = item.pubDate || item.pubdate || attrMap.pubdate || attrMap['publishdate'] || attrMap['usenetdate'];
   const title = toTrimmedString(item.title || item.Title || item.name || downloadUrl);
-  const guid = parseGuid(item.guid || item.GUID);
 
   const resolved = {
     title: title || downloadUrl,
     downloadUrl,
-    guid,
+    guid: parsedGuid,
     size: parseSizeValue(sizeValue),
     publishDate,
     publishDateMs: publishDate ? Date.parse(publishDate) : undefined,
@@ -533,6 +568,9 @@ async function fetchIndexerResults(config, plan, options) {
     params,
     timeout: options.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS,
     responseType: 'text',
+    headers: {
+      'User-Agent': getRandomUserAgent(),
+    },
     validateStatus: () => true,
   });
 

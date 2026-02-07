@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UsenetStreamer Control Panel</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0b1118" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="apple-touch-icon" href="/assets/icon.png" />
   <link rel="icon" href="/assets/icon.png" type="image/png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -172,6 +177,7 @@
             <div class="language-multiselect wide-field" data-language-selector>
               <span class="field-label">Preferred Languages</span>
               <input type="hidden" name="NZB_PREFERRED_LANGUAGE" data-language-hidden />
+              <input type="text" class="language-search" placeholder="Search languages..." data-search-target="nzb" />
               <div class="language-checkbox-grid">
                 <label class="checkbox"><input type="checkbox" value="English" data-language-option /> <span>English</span></label>
                 <label class="checkbox"><input type="checkbox" value="Tamil" data-language-option /> <span>Tamil</span></label>
@@ -249,12 +255,12 @@
             </div>
             <div class="quality-checkbox-grid">
               <label class="checkbox">
-                <input type="checkbox" data-quality-option value="4320p" checked />
+                <input type="checkbox" data-quality-option value="8k" checked />
                 <span>4320p / 8K</span>
               </label>
               <label class="checkbox">
-                <input type="checkbox" data-quality-option value="2160p" checked />
-                <span>2160p / 4K / UHD</span>
+                <input type="checkbox" data-quality-option value="4k" checked />
+                <span>2160p / 4K UHD</span>
               </label>
               <label class="checkbox">
                 <input type="checkbox" data-quality-option value="1440p" checked />
@@ -299,6 +305,81 @@
               <span class="field-hint">Applies evenly to every enabled resolution. Leave blank or set 0 for no cap.</span>
             </label>
           </div>
+          <div class="advanced-filters">
+            <div class="advanced-filters-header">
+              <span>Release Exclusions</span>
+              <span class="field-hint">Comma-separated list of items to exclude from results. Click "Show Examples" for available options.</span>
+            </div>
+            <div class="field-grid">
+              <label class="wide-field">Exclude Releases Containing (comma-separated)
+                <textarea name="NZB_RELEASE_EXCLUSIONS" rows="3" placeholder="e.g. cam,ts,hardcoded,yify"></textarea>
+                <span class="field-hint">Add codecs, sources, audio, flags, or groups to exclude. Case-insensitive.</span>
+              </label>
+            </div>
+            <details class="exclusion-examples">
+              <summary>Show Examples & Available Options</summary>
+              <div class="examples-grid">
+                <div class="example-category">
+                  <h4>Video Codecs</h4>
+                  <code>x264, x265, h264, hevc, xvid, mpeg2, vp8, vp9, av1</code>
+                </div>
+                <div class="example-category">
+                  <h4>Sources (Quality)</h4>
+                  <code>cam, telesync, telecine, scr, dvdscr, dvdrip, hdtv, pdtv, web-dl, webrip, webcap, bdrip, brrip, bluray, remux, uhdrip, hdrip, vhsrip, sdtv, tvrip, vodr, workprint</code>
+                </div>
+                <div class="example-category">
+                  <h4>Audio Codecs</h4>
+                  <code>aac, ac3, eac3, mp3, flac, truehd, atmos, dts lossy, dts lossless, dd</code>
+                </div>
+                <div class="example-category">
+                  <h4>Visual Tags</h4>
+                  <code>hdr, hdr10, hdr10+, dv, sdr, 3d, 10bit, 8bit</code>
+                </div>
+                <div class="example-category">
+                  <h4>Flags</h4>
+                  <code>hardcoded, proper, repack, hdr, extended, remastered, unrated, remux, retail</code>
+                </div>
+                <div class="example-category">
+                  <h4>Release Groups</h4>
+                  <code>yify, rarbg, evo, eztv</code>
+                  <p class="hint">Use actual group names from releases</p>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Stream Naming</h3>
+          <p class="hint">Customize how streams appear in Stremio. Leave blank to use the default. Easiest way: enter a comma-separated list of fields.</p>
+          <div class="field-grid">
+            <label class="wide-field">Stream Label Fields (Short Name)
+              <textarea name="NZB_DISPLAY_NAME_PATTERN" class="pattern-input" rows="2" placeholder='addon, instant, health, quality'></textarea>
+              <span class="field-hint">Comma-separated fields. Example: <code>addon, instant, health, quality</code>. Advanced templates are still supported if you use <code>{...}</code>.</span>
+            </label>
+            <label class="wide-field">Description Fields (Long Title)
+              <textarea name="NZB_NAMING_PATTERN" class="pattern-input" rows="6" placeholder='filename, source, codec, visual, audio, group, size, languages, indexer'></textarea>
+              <span class="field-hint">Comma-separated fields. Example: <code>filename, source, codec, visual, audio, group, size, languages, indexer</code>. Advanced templates are still supported if you use <code>{...}</code>.</span>
+            </label>
+            <div class="wide-field preview-card">
+              <div class="preview-header">
+                <span>Live Preview</span>
+                <span>EXAMPLE</span>
+              </div>
+              <div class="preview-item">
+                <span class="preview-label" id="previewShortName">UsenetStreamer ⚡ ✅ 4K</span>
+                <div class="preview-desc" id="previewDescription">📄 Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10.H.265-FLUX.mkv
+🎥 WEB-DL
+🎞️ x265
+📺 HDR | DV
+🎧 Atmos DDP5.1
+👥 FLUX
+📦 15.4 GB
+🌎 English
+🔎 NZBGeek</div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section class="group" id="nzbdavGroup">
@@ -327,6 +408,10 @@
             </label>
             <label>Series Category
               <input name="NZBDAV_CATEGORY_SERIES" type="text" placeholder="Tv" />
+            </label>
+            <label>Completed Catalog Items
+              <input name="NZBDAV_HISTORY_CATALOG_LIMIT" type="number" min="0" max="200" placeholder="0" />
+              <span class="field-hint">Show last completed NZBs in the catalog (0 = off).</span>
             </label>
           </div>
           <div class="inline-actions">
@@ -394,18 +479,31 @@
         <section class="group">
           <h3>TMDb Metadata & Localization (Optional)</h3>
           <p class="hint">When enabled, fetches metadata directly from TMDb (skips Cinemeta) and adds localized title searches for non-English content. Example: A Telugu movie will search with its original Telugu title, English title, and any additional languages you select below.</p>
-          <div class="field-grid">
-            <label>TMDb API Key
+          <label class="checkbox">
+            <input name="TMDB_ENABLED" type="checkbox" />
+            <span>Enable TMDb Metadata</span>
+          </label>
+          <div class="tmdb-row">
+            <label>TMDb API Read Access Token
               <input name="TMDB_API_KEY" type="password" autocomplete="new-password" placeholder="eyJ..." />
-              <span class="field-hint">Get your Read Access Token (v4 auth) from <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a>. When provided, TMDb becomes the primary metadata source.</span>
+              <span class="field-hint">Paste your v4 API Read Access Token from <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a>. TMDb requests use this token when metadata is enabled.</span>
             </label>
-            <label>Additional Languages (Optional)
+            <label>Search Mode
+              <select name="TMDB_SEARCH_MODE">
+                <option value="english_only">English (recommended)</option>
+                <option value="english_and_regional">English + regional</option>
+              </select>
+              <span class="field-hint">"English only" keeps TMDb searches in English unless you explicitly add languages below. "English + regional" also adds the title in its original language.</span>
+            </label>
+          </div>
+          <div class="tmdb-language-block language-multiselect wide-field" data-tmdb-language-selector>
+            <div class="language-header">
+              <span class="field-label">Additional Languages (Not recommended)</span>
               <span class="field-hint">Select additional languages to search with, along with auto-detected language. Leave empty to use only auto-detected language.</span>
-            </label>
-            <div class="language-multiselect wide-field" data-tmdb-language-selector>
-              <span class="field-label">Search Languages</span>
-              <input type="hidden" name="TMDB_SEARCH_LANGUAGES" data-tmdb-language-hidden />
-              <div class="language-checkbox-grid">
+            </div>
+            <input type="hidden" name="TMDB_SEARCH_LANGUAGES" data-tmdb-language-hidden />
+            <input type="text" class="language-search" placeholder="Search languages..." data-search-target="tmdb" />
+            <div class="language-checkbox-grid">
                 <label class="checkbox"><input type="checkbox" value="en-US" data-tmdb-language-option /> <span>English (US)</span></label>
                 <label class="checkbox"><input type="checkbox" value="en-GB" data-tmdb-language-option /> <span>English (UK)</span></label>
                 <label class="checkbox"><input type="checkbox" value="en-CA" data-tmdb-language-option /> <span>English (Canada)</span></label>
@@ -483,13 +581,6 @@
                 <label class="checkbox"><input type="checkbox" value="am-ET" data-tmdb-language-option /> <span>Amharic</span></label>
               </div>
             </div>
-            <label>Search Mode
-              <select name="TMDB_SEARCH_MODE" id="tmdbSearchModeSelect">
-                <option value="regional_only">Regional languages only</option>
-                <option value="english_and_regional">English + Regional languages</option>
-              </select>
-              <span class="field-hint">Choose whether to search with English titles + regional titles, or only regional titles.</span>
-            </label>
           </div>
           <div class="inline-actions">
             <button type="button" class="secondary" data-test="tmdb">Test TMDb Connection</button>
@@ -539,6 +630,7 @@
       <p class="support-note">If you like this addon, please consider <a href="https://buymeacoffee.com/gaikwadsank" target="_blank" rel="noopener">buying me a coffee</a>.</p>
     </section>
   </main>
+  <script src="/utils/templateEngine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

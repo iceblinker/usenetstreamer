@@ -1,6 +1,7 @@
 // Helper utilities for sorting, filtering, and processing results
 const { parseReleaseMetadata } = require('../services/metadata/releaseParser');
 const { normalizeReleaseTitle } = require('./parsers');
+const { resolveLanguageLabel } = require('./config');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -33,6 +34,67 @@ function applyMaxSizeFilter(results, maxSizeBytes) {
   });
 }
 
+function filterByReleaseExclusions(results, exclusionTokens) {
+  if (!Array.isArray(results) || !exclusionTokens || exclusionTokens.length === 0) {
+    return results;
+  }
+  const normalizedTokens = exclusionTokens
+    .map((value) => (value === undefined || value === null ? null : String(value).trim().toLowerCase()))
+    .filter((token) => token && token.length > 0);
+
+  if (normalizedTokens.length === 0) {
+    return results;
+  }
+
+  const matchesToken = (value, token) => {
+    if (!value) return false;
+    return String(value).toLowerCase().includes(token);
+  };
+
+  return results.filter((result) => {
+    const fieldsToCheck = [
+      result.resolution,
+      result.qualityLabel,
+      result.codec,
+      result.source,
+      result.audio,
+      result.group,
+      result.container,
+      result.threeD,
+      result.bitDepth,
+    ];
+
+    if (Array.isArray(result.hdrList)) fieldsToCheck.push(...result.hdrList);
+    if (Array.isArray(result.audioList)) fieldsToCheck.push(...result.audioList);
+    if (Array.isArray(result.visualTags)) fieldsToCheck.push(...result.visualTags);
+
+    // Check flags explicitly
+    if (result.hardcoded) fieldsToCheck.push('hardcoded');
+    if (result.proper) fieldsToCheck.push('proper');
+    if (result.repack) fieldsToCheck.push('repack');
+    if (result.hdr) fieldsToCheck.push('hdr');
+    if (result.extended) fieldsToCheck.push('extended');
+    if (result.remastered) fieldsToCheck.push('remastered');
+    if (result.unrated) fieldsToCheck.push('unrated');
+    if (result.remux) fieldsToCheck.push('remux');
+    if (result.retail) fieldsToCheck.push('retail');
+    if (result.upscaled) fieldsToCheck.push('upscaled');
+    if (result.convert) fieldsToCheck.push('convert');
+    if (result.documentary) fieldsToCheck.push('documentary');
+    if (result.dubbed) fieldsToCheck.push('dubbed');
+    if (result.subbed) fieldsToCheck.push('subbed');
+    if (result.edition) fieldsToCheck.push(result.edition);
+    if (Array.isArray(result.releaseTypes)) fieldsToCheck.push(...result.releaseTypes);
+
+    for (const token of normalizedTokens) {
+      for (const field of fieldsToCheck) {
+        if (field && matchesToken(field, token)) return false;
+      }
+    }
+    return true;
+  });
+}
+
 function filterByAllowedResolutions(results, allowedResolutions) {
   if (!Array.isArray(results) || !allowedResolutions || allowedResolutions.length === 0) {
     return results;
@@ -40,6 +102,7 @@ function filterByAllowedResolutions(results, allowedResolutions) {
   const normalizedTokens = allowedResolutions
     .map((value) => (value === undefined || value === null ? null : String(value).trim().toLowerCase()))
     .filter((token) => token && token.length > 0);
+
   if (normalizedTokens.length === 0) {
     return results;
   }
@@ -102,7 +165,7 @@ function gatherResultLanguages(result) {
   if (result.language) collection.push(result.language);
   if (Array.isArray(result.languages)) collection.push(...result.languages);
   return collection
-    .map((lang) => (lang === undefined || lang === null ? '' : String(lang).trim()))
+    .map((lang) => resolveLanguageLabel(lang))
     .filter((lang) => lang.length > 0);
 }
 
@@ -166,9 +229,17 @@ function sortAnnotatedResults(results, sortMode, preferredLanguages) {
 }
 
 function prepareSortedResults(results, options = {}) {
-  const { maxSizeBytes, sortMode, preferredLanguages, allowedResolutions, resolutionLimitPerQuality } = options;
+  const {
+    maxSizeBytes,
+    sortMode,
+    preferredLanguages,
+    resolutionLimitPerQuality,
+    allowedResolutions,
+    releaseExclusions,
+  } = options;
   let working = Array.isArray(results) ? results.slice() : [];
   working = filterByAllowedResolutions(working, allowedResolutions);
+  working = filterByReleaseExclusions(working, releaseExclusions);
   working = applyMaxSizeFilter(working, maxSizeBytes);
   working = sortAnnotatedResults(working, sortMode, preferredLanguages);
   working = applyResolutionLimits(working, resolutionLimitPerQuality);
@@ -227,6 +298,9 @@ function buildTriageTitleMap(decisions) {
 function prioritizeTriageCandidates(results, maxCandidates, options = {}) {
   if (!Array.isArray(results) || results.length === 0) return [];
   const seenTitles = new Set();
+  const perIndexerLimitMap = options.perIndexerLimitMap instanceof Map ? options.perIndexerLimitMap : null;
+  const getIndexerKey = typeof options.getIndexerKey === 'function' ? options.getIndexerKey : null;
+  const perIndexerCounts = new Map();
   const selected = [];
   const shouldInclude = typeof options.shouldInclude === 'function' ? options.shouldInclude : null;
   for (const result of results) {
@@ -235,6 +309,17 @@ function prioritizeTriageCandidates(results, maxCandidates, options = {}) {
     if (seenTitles.has(normalizedTitle)) continue;
     if (shouldInclude && !shouldInclude(result)) {
       continue;
+    }
+    if (perIndexerLimitMap && getIndexerKey) {
+      const key = getIndexerKey(result);
+      if (key && perIndexerLimitMap.has(key)) {
+        const current = perIndexerCounts.get(key) || 0;
+        const limit = perIndexerLimitMap.get(key);
+        if (Number.isFinite(limit) && current >= limit) {
+          continue;
+        }
+        perIndexerCounts.set(key, current + 1);
+      }
     }
     seenTitles.add(normalizedTitle);
     selected.push(result);
@@ -307,6 +392,7 @@ module.exports = {
   annotateNzbResult,
   applyMaxSizeFilter,
   filterByAllowedResolutions,
+  filterByReleaseExclusions,
   applyResolutionLimits,
   resultMatchesPreferredLanguage,
   getPreferredLanguageMatches,
@@ -322,4 +408,16 @@ module.exports = {
   serializeFinalNzbResults,
   restoreFinalNzbResults,
   safeStat,
+  formatStreamTitle,
 };
+
+const TemplateEngine = require('./templateEngine');
+
+function formatStreamTitle(pattern, data, defaultPattern = '{title}') {
+  let effectivePattern = (pattern && typeof pattern === 'string' && pattern.trim().length > 0)
+    ? pattern
+    : defaultPattern;
+
+  const engine = new TemplateEngine(data);
+  return engine.render(effectivePattern);
+}

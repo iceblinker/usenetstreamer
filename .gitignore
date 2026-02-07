@@ -47,11 +47,16 @@ server_very_old.js
 
 EASYNEWS_INDEXER
 
-statPipelineBenchmark.js
+# Test scripts and NZB files
+scripts/
+test_nzbs/
+assets/*.nzb
+*.nzb
+!assets/Test_Passed_ignore_failure.nzb
 
 
 test_nzbs/
 
 scripts/
 
-scripts\testTriage.js
+scripts/testTriage.js

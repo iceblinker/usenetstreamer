@@ -28,14 +28,14 @@ const {
   getPublishMetadataFromResult,
   areReleasesWithinDays,
 } = require('./src/utils/publishInfo');
-const { parseReleaseMetadata, LANGUAGE_FILTERS, LANGUAGE_SYNONYMS } = require('./src/services/metadata/releaseParser');
+const { parseReleaseMetadata, LANGUAGE_FILTERS, LANGUAGE_SYNONYMS, QUALITY_FEATURE_PATTERNS } = require('./src/services/metadata/releaseParser');
 const cache = require('./src/cache');
 const { ensureSharedSecret } = require('./src/middleware/auth');
 const newznabService = require('./src/services/newznab');
 const easynewsService = require('./src/services/easynews');
-const { toFiniteNumber, toPositiveInt, toBoolean, parseCommaList, parsePathList, normalizeSortMode, resolvePreferredLanguages, toSizeBytesFromGb, collectConfigValues, computeManifestUrl, stripTrailingSlashes, decodeBase64Value } = require('./src/utils/config');
-const { normalizeReleaseTitle, parseRequestedEpisode, isVideoFileName, fileMatchesEpisode, normalizeNzbdavPath, inferMimeType, normalizeIndexerToken, nzbMatchesIndexer, cleanSpecialSearchTitle } = require('./src/utils/parsers');
-const { sleep, annotateNzbResult, applyMaxSizeFilter, prepareSortedResults, getPreferredLanguageMatch, getPreferredLanguageMatches, triageStatusRank, buildTriageTitleMap, prioritizeTriageCandidates, triageDecisionsMatchStatuses, sanitizeDecisionForCache, serializeFinalNzbResults, restoreFinalNzbResults, safeStat } = require('./src/utils/helpers');
+const { toFiniteNumber, toPositiveInt, toBoolean, parseCommaList, parsePathList, normalizeSortMode, resolvePreferredLanguages, resolveLanguageLabel, resolveLanguageLabels, toSizeBytesFromGb, collectConfigValues, computeManifestUrl, stripTrailingSlashes, decodeBase64Value } = require('./src/utils/config');
+const { normalizeReleaseTitle, parseRequestedEpisode, isVideoFileName, fileMatchesEpisode, normalizeNzbdavPath, inferMimeType, normalizeIndexerToken, nzbMatchesIndexer, cleanSpecialSearchTitle, parseFilterList, normalizeResolutionToken } = require('./src/utils/parsers');
+const { sleep, annotateNzbResult, applyMaxSizeFilter, prepareSortedResults, getPreferredLanguageMatch, getPreferredLanguageMatches, triageStatusRank, buildTriageTitleMap, prioritizeTriageCandidates, triageDecisionsMatchStatuses, sanitizeDecisionForCache, serializeFinalNzbResults, restoreFinalNzbResults, safeStat, formatStreamTitle } = require('./src/utils/helpers');
 const indexerService = require('./src/services/indexer');
 const nzbdavService = require('./src/services/nzbdav');
 const specialMetadata = require('./src/services/specialMetadata');
@@ -43,20 +43,13 @@ const tmdbService = require('./src/services/tmdb');
 
 const app = express();
 let currentPort = Number(process.env.PORT || 7000);
-const ADDON_VERSION = '1.6.0';
+const ADDON_VERSION = '1.7.0';
 const DEFAULT_ADDON_NAME = 'UsenetStreamer';
 let serverInstance = null;
 const SERVER_HOST = '0.0.0.0';
 const DEDUPE_MAX_PUBLISH_DIFF_DAYS = 14;
 let PAID_INDEXER_TOKENS = new Set();
 
-const QUALITY_FEATURE_PATTERNS = [
-  { label: 'DV', regex: /\b(dolby\s*vision|dolbyvision|dv)\b/i },
-  { label: 'HDR10+', regex: /hdr10\+/i },
-  { label: 'HDR10', regex: /hdr10(?!\+)/i },
-  { label: 'HDR', regex: /\bhdr\b/i },
-  { label: 'SDR', regex: /\bsdr\b/i },
-];
 
 // Blocklist patterns for unplayable/unwanted release types
 // Matches standalone tokens: .iso, -iso-, (iso), space-delimited, etc.
@@ -109,11 +102,10 @@ async function resolvePrefetchedNzbdavJob(downloadUrl) {
 function formatResolutionBadge(resolution) {
   if (!resolution) return null;
   const normalized = resolution.toLowerCase();
-  if (normalized === '4320p') return '8K';
-  if (normalized === '2160p') return '4K';
-  if (normalized === '8k') return '8K';
-  if (normalized === '4k') return '4K';
-  if (normalized === 'uhd') return 'UHD';
+
+  if (normalized === '8k' || normalized === '4320p') return '8K';
+  if (normalized === '4k' || normalized === '2160p' || normalized === 'uhd') return '4K';
+
   if (normalized.endsWith('p')) return normalized.toUpperCase();
   return resolution;
 }
@@ -141,6 +133,9 @@ adminApiRouter.get('/config', (req, res) => {
   if (!values.NZB_MAX_RESULT_SIZE_GB) {
     values.NZB_MAX_RESULT_SIZE_GB = String(DEFAULT_MAX_RESULT_SIZE_GB);
   }
+  if (!values.TMDB_SEARCH_MODE) {
+    values.TMDB_SEARCH_MODE = 'english_only';
+  }
   res.json({
     values,
     manifestUrl: computeManifestUrl(),
@@ -161,9 +156,10 @@ adminApiRouter.post('/config', async (req, res) => {
 
   // Debug: log TMDb related keys
   console.log('[ADMIN] Received TMDb config:', {
+    TMDB_ENABLED: incoming.TMDB_ENABLED,
     TMDB_API_KEY: incoming.TMDB_API_KEY ? `(${incoming.TMDB_API_KEY.length} chars)` : '(empty)',
-    TMDB_SEARCH_LANGUAGE_MODE: incoming.TMDB_SEARCH_LANGUAGE_MODE,
-    TMDB_SEARCH_LANGUAGE: incoming.TMDB_SEARCH_LANGUAGE,
+    TMDB_SEARCH_LANGUAGES: incoming.TMDB_SEARCH_LANGUAGES,
+    TMDB_SEARCH_MODE: incoming.TMDB_SEARCH_MODE,
   });
 
   const updates = {};
@@ -176,11 +172,14 @@ adminApiRouter.post('/config', async (req, res) => {
   if (!ADMIN_CONFIG_KEYS.includes('TMDB_API_KEY')) {
     console.error('[ADMIN] TMDB_API_KEY missing from ADMIN_CONFIG_KEYS');
   }
-  if (!ADMIN_CONFIG_KEYS.includes('TMDB_SEARCH_LANGUAGE_MODE')) {
-    console.error('[ADMIN] TMDB_SEARCH_LANGUAGE_MODE missing from ADMIN_CONFIG_KEYS');
+  if (!ADMIN_CONFIG_KEYS.includes('TMDB_ENABLED')) {
+    console.error('[ADMIN] TMDB_ENABLED missing from ADMIN_CONFIG_KEYS');
   }
-  if (!ADMIN_CONFIG_KEYS.includes('TMDB_SEARCH_LANGUAGE')) {
-    console.error('[ADMIN] TMDB_SEARCH_LANGUAGE missing from ADMIN_CONFIG_KEYS');
+  if (!ADMIN_CONFIG_KEYS.includes('TMDB_SEARCH_LANGUAGES')) {
+    console.error('[ADMIN] TMDB_SEARCH_LANGUAGES missing from ADMIN_CONFIG_KEYS');
+  }
+  if (!ADMIN_CONFIG_KEYS.includes('TMDB_SEARCH_MODE')) {
+    console.error('[ADMIN] TMDB_SEARCH_MODE missing from ADMIN_CONFIG_KEYS');
   }
   const tmdbKeysInAdminConfig = ADMIN_CONFIG_KEYS.filter((k) => k.startsWith('TMDB_'));
   console.log('[ADMIN] TMDb keys in ADMIN_CONFIG_KEYS:', tmdbKeysInAdminConfig);
@@ -214,18 +213,22 @@ adminApiRouter.post('/config', async (req, res) => {
   if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_API_KEY')) {
     updates.TMDB_API_KEY = incoming.TMDB_API_KEY ? String(incoming.TMDB_API_KEY) : '';
   }
-  if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_SEARCH_LANGUAGE_MODE')) {
-    updates.TMDB_SEARCH_LANGUAGE_MODE = incoming.TMDB_SEARCH_LANGUAGE_MODE ? String(incoming.TMDB_SEARCH_LANGUAGE_MODE) : '';
+  if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_ENABLED')) {
+    updates.TMDB_ENABLED = incoming.TMDB_ENABLED ? String(incoming.TMDB_ENABLED) : 'false';
   }
-  if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_SEARCH_LANGUAGE')) {
-    updates.TMDB_SEARCH_LANGUAGE = incoming.TMDB_SEARCH_LANGUAGE ? String(incoming.TMDB_SEARCH_LANGUAGE) : '';
+  if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_SEARCH_LANGUAGES')) {
+    updates.TMDB_SEARCH_LANGUAGES = incoming.TMDB_SEARCH_LANGUAGES ? String(incoming.TMDB_SEARCH_LANGUAGES) : '';
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, 'TMDB_SEARCH_MODE')) {
+    updates.TMDB_SEARCH_MODE = incoming.TMDB_SEARCH_MODE ? String(incoming.TMDB_SEARCH_MODE) : '';
   }
 
   // Debug: log what we're about to save
   console.log('[ADMIN] TMDb updates to save:', {
+    TMDB_ENABLED: updates.TMDB_ENABLED,
     TMDB_API_KEY: updates.TMDB_API_KEY ? `(${updates.TMDB_API_KEY.length} chars)` : '(not in updates)',
-    TMDB_SEARCH_LANGUAGE_MODE: updates.TMDB_SEARCH_LANGUAGE_MODE,
-    TMDB_SEARCH_LANGUAGE: updates.TMDB_SEARCH_LANGUAGE,
+    TMDB_SEARCH_LANGUAGES: updates.TMDB_SEARCH_LANGUAGES,
+    TMDB_SEARCH_MODE: updates.TMDB_SEARCH_MODE,
   });
 
   try {
@@ -314,6 +317,11 @@ app.get('/', (req, res) => {
   res.redirect('/admin');
 });
 
+// Serve shared utilities to frontend
+app.get('/utils/templateEngine.js', (req, res) => {
+  res.sendFile(path.join(__dirname, 'src/utils/templateEngine.js'));
+});
+
 app.use((req, res, next) => {
   if (req.path.startsWith('/assets/')) return next();
   if (req.path.startsWith('/admin') && !req.path.startsWith('/admin/api')) return next();
@@ -355,6 +363,11 @@ let ADDON_BASE_URL = (process.env.ADDON_BASE_URL || '').trim();
 let ADDON_SHARED_SECRET = (process.env.ADDON_SHARED_SECRET || '').trim();
 let ADDON_NAME = (process.env.ADDON_NAME || DEFAULT_ADDON_NAME).trim() || DEFAULT_ADDON_NAME;
 const DEFAULT_MAX_RESULT_SIZE_GB = 30;
+let NZBDAV_HISTORY_CATALOG_LIMIT = (() => {
+  const raw = toFiniteNumber(process.env.NZBDAV_HISTORY_CATALOG_LIMIT, 0);
+  if (!Number.isFinite(raw) || raw < 0) return 0;
+  return Math.floor(raw);
+})();
 let INDEXER_MANAGER_BACKOFF_ENABLED = toBoolean(process.env.INDEXER_MANAGER_BACKOFF_ENABLED, true);
 let INDEXER_MANAGER_BACKOFF_SECONDS = toPositiveInt(process.env.INDEXER_MANAGER_BACKOFF_SECONDS, 120);
 let indexerManagerUnavailableUntil = 0;
@@ -373,6 +386,28 @@ function getPaidDirectIndexerTokens(configs = ACTIVE_NEWZNAB_CONFIGS) {
     .filter((config) => config && config.isPaid)
     .map((config) => normalizeIndexerToken(config.slug || config.dedupeKey || config.displayName || config.id))
     .filter(Boolean);
+}
+
+function buildPaidIndexerLimitMap(configs = ACTIVE_NEWZNAB_CONFIGS) {
+  const limitMap = new Map();
+  (configs || []).forEach((config) => {
+    if (!config || !config.isPaid) return;
+    const limit = Number.isFinite(config.paidLimit) ? config.paidLimit : 6;
+    const tokens = [
+      config.slug,
+      config.dedupeKey,
+      config.displayName,
+      config.name,
+      config.id,
+    ].map((token) => normalizeIndexerToken(token)).filter(Boolean);
+    tokens.forEach((token) => {
+      const existing = limitMap.get(token);
+      if (!existing || limit < existing) {
+        limitMap.set(token, limit);
+      }
+    });
+  });
+  return limitMap;
 }
 
 function buildSearchLogPrefix({ manager = INDEXER_MANAGER, managerLabel = INDEXER_MANAGER_LABEL, newznabEnabled = NEWZNAB_ENABLED } = {}) {
@@ -415,11 +450,7 @@ function logNewznabDebug(message, context = null) {
   }
 }
 
-function normalizeResolutionToken(value) {
-  if (value === undefined || value === null) return null;
-  const token = String(value).trim().toLowerCase();
-  return token || null;
-}
+
 
 function parseAllowedResolutionList(rawValue) {
   const entries = parseCommaList(rawValue);
@@ -573,6 +604,9 @@ let INDEXER_MAX_RESULT_SIZE_BYTES = toSizeBytesFromGb(
     : DEFAULT_MAX_RESULT_SIZE_GB
 );
 let ALLOWED_RESOLUTIONS = parseAllowedResolutionList(process.env.NZB_ALLOWED_RESOLUTIONS);
+let RELEASE_EXCLUSIONS = parseCommaList(process.env.NZB_RELEASE_EXCLUSIONS);
+let NZB_NAMING_PATTERN = process.env.NZB_NAMING_PATTERN || '';
+let NZB_DISPLAY_NAME_PATTERN = process.env.NZB_DISPLAY_NAME_PATTERN || '';
 let RESOLUTION_LIMIT_PER_QUALITY = parseResolutionLimitValue(process.env.NZB_RESOLUTION_LIMIT_PER_QUALITY);
 let TRIAGE_ENABLED = toBoolean(process.env.NZB_TRIAGE_ENABLED, false);
 let TRIAGE_TIME_BUDGET_MS = toPositiveInt(process.env.NZB_TRIAGE_TIME_BUDGET_MS, 35000);
@@ -586,8 +620,8 @@ let TRIAGE_NNTP_CONFIG = buildTriageNntpConfig();
 let TRIAGE_MAX_DECODED_BYTES = toPositiveInt(process.env.NZB_TRIAGE_MAX_DECODED_BYTES, 32 * 1024);
 let TRIAGE_NNTP_MAX_CONNECTIONS = toPositiveInt(process.env.NZB_TRIAGE_MAX_CONNECTIONS, 12);
 let TRIAGE_MAX_PARALLEL_NZBS = toPositiveInt(process.env.NZB_TRIAGE_MAX_PARALLEL_NZBS, 16);
-let TRIAGE_STAT_SAMPLE_COUNT = toPositiveInt(process.env.NZB_TRIAGE_STAT_SAMPLE_COUNT, 2);
-let TRIAGE_ARCHIVE_SAMPLE_COUNT = toPositiveInt(process.env.NZB_TRIAGE_ARCHIVE_SAMPLE_COUNT, 1);
+let TRIAGE_STAT_SAMPLE_COUNT = 0;
+let TRIAGE_ARCHIVE_SAMPLE_COUNT = 1;
 let TRIAGE_REUSE_POOL = toBoolean(process.env.NZB_TRIAGE_REUSE_POOL, true);
 let TRIAGE_NNTP_KEEP_ALIVE_MS = toPositiveInt(process.env.NZB_TRIAGE_NNTP_KEEP_ALIVE_MS, 0);
 let TRIAGE_PREFETCH_FIRST_VERIFIED = toBoolean(process.env.NZB_TRIAGE_PREFETCH_FIRST_VERIFIED, true);
@@ -701,6 +735,11 @@ function rebuildRuntimeConfig({ log = true } = {}) {
   INDEXER_MANAGER_BASE_URL = INDEXER_MANAGER_URL.replace(/\/+$/, '');
   INDEXER_MANAGER_BACKOFF_ENABLED = toBoolean(process.env.INDEXER_MANAGER_BACKOFF_ENABLED, true);
   INDEXER_MANAGER_BACKOFF_SECONDS = toPositiveInt(process.env.INDEXER_MANAGER_BACKOFF_SECONDS, 120);
+  NZBDAV_HISTORY_CATALOG_LIMIT = (() => {
+    const raw = toFiniteNumber(process.env.NZBDAV_HISTORY_CATALOG_LIMIT, 0);
+    if (!Number.isFinite(raw) || raw < 0) return 0;
+    return Math.floor(raw);
+  })();
   indexerManagerUnavailableUntil = 0;
 
   NEWZNAB_ENABLED = toBoolean(process.env.NEWZNAB_ENABLED, false);
@@ -726,6 +765,9 @@ function rebuildRuntimeConfig({ log = true } = {}) {
       : DEFAULT_MAX_RESULT_SIZE_GB
   );
   ALLOWED_RESOLUTIONS = parseAllowedResolutionList(process.env.NZB_ALLOWED_RESOLUTIONS);
+  RELEASE_EXCLUSIONS = parseCommaList(process.env.NZB_RELEASE_EXCLUSIONS);
+  NZB_NAMING_PATTERN = process.env.NZB_NAMING_PATTERN || '';
+  NZB_DISPLAY_NAME_PATTERN = process.env.NZB_DISPLAY_NAME_PATTERN || '';
   RESOLUTION_LIMIT_PER_QUALITY = parseResolutionLimitValue(process.env.NZB_RESOLUTION_LIMIT_PER_QUALITY);
 
   TRIAGE_ENABLED = toBoolean(process.env.NZB_TRIAGE_ENABLED, false);
@@ -741,8 +783,6 @@ function rebuildRuntimeConfig({ log = true } = {}) {
   TRIAGE_MAX_DECODED_BYTES = toPositiveInt(process.env.NZB_TRIAGE_MAX_DECODED_BYTES, 32 * 1024);
   TRIAGE_NNTP_MAX_CONNECTIONS = toPositiveInt(process.env.NZB_TRIAGE_MAX_CONNECTIONS, 60);
   TRIAGE_MAX_PARALLEL_NZBS = toPositiveInt(process.env.NZB_TRIAGE_MAX_PARALLEL_NZBS, 16);
-  TRIAGE_STAT_SAMPLE_COUNT = toPositiveInt(process.env.NZB_TRIAGE_STAT_SAMPLE_COUNT, 2);
-  TRIAGE_ARCHIVE_SAMPLE_COUNT = toPositiveInt(process.env.NZB_TRIAGE_ARCHIVE_SAMPLE_COUNT, 1);
   TRIAGE_REUSE_POOL = toBoolean(process.env.NZB_TRIAGE_REUSE_POOL, true);
   TRIAGE_NNTP_KEEP_ALIVE_MS = toPositiveInt(process.env.NZB_TRIAGE_NNTP_KEEP_ALIVE_MS, 0);
   TRIAGE_BASE_OPTIONS = {
@@ -802,6 +842,9 @@ const ADMIN_CONFIG_KEYS = [
   'NZB_HIDE_BLOCKED_RESULTS',
   'NZB_ALLOWED_RESOLUTIONS',
   'NZB_RESOLUTION_LIMIT_PER_QUALITY',
+  'NZB_RELEASE_EXCLUSIONS',
+  'NZB_NAMING_PATTERN',
+  'NZB_DISPLAY_NAME_PATTERN',
   'NZBDAV_URL',
   'NZBDAV_API_KEY',
   'NZBDAV_WEBDAV_URL',
@@ -810,6 +853,7 @@ const ADMIN_CONFIG_KEYS = [
   'NZBDAV_CATEGORY',
   'NZBDAV_CATEGORY_MOVIES',
   'NZBDAV_CATEGORY_SERIES',
+  'NZBDAV_HISTORY_CATALOG_LIMIT',
   'NZB_TRIAGE_HEALTH_INDEXERS',
   'SPECIAL_PROVIDER_ID',
   'SPECIAL_PROVIDER_URL',
@@ -838,6 +882,7 @@ const ADMIN_CONFIG_KEYS = [
   'EASYNEWS_USERNAME',
   'EASYNEWS_PASSWORD',
   'EASYNEWS_TREAT_AS_INDEXER',
+  'TMDB_ENABLED',
   'TMDB_API_KEY',
   'TMDB_SEARCH_LANGUAGES',
   'TMDB_SEARCH_MODE',
@@ -1063,17 +1108,22 @@ function matchesStrictSearch(title, strictPhrase) {
   const candidateTokens = candidate.split(' ').filter(Boolean);
   const phraseTokens = strictPhrase.split(' ').filter(Boolean);
   if (phraseTokens.length === 0) return true;
-  for (let i = 0; i <= candidateTokens.length - phraseTokens.length; i += 1) {
-    let match = true;
-    for (let j = 0; j < phraseTokens.length; j += 1) {
-      if (candidateTokens[i + j] !== phraseTokens[j]) {
-        match = false;
+
+  // Relaxed matching: all phrase tokens must appear in order, but gaps allowed
+  let candidateIdx = 0;
+  for (const token of phraseTokens) {
+    let found = false;
+    while (candidateIdx < candidateTokens.length) {
+      if (candidateTokens[candidateIdx] === token) {
+        found = true;
+        candidateIdx += 1;
         break;
       }
+      candidateIdx += 1;
     }
-    if (match) return true;
+    if (!found) return false;
   }
-  return false;
+  return true;
 }
 
 function ensureAddonConfigured() {
@@ -1090,16 +1140,34 @@ function manifestHandler(req, res) {
     ? 'Native Usenet streaming for Stremio v5 (Windows) - NZB sources via direct Newznab indexers'
     : 'Usenet-powered instant streams for Stremio via Prowlarr/NZBHydra and NZBDav';
 
+  const catalogs = [];
+  const resources = ['stream'];
+  const idPrefixes = ['tt', 'tvdb', 'pt', specialMetadata.SPECIAL_ID_PREFIX];
+  if (STREAMING_MODE !== 'native' && NZBDAV_HISTORY_CATALOG_LIMIT > 0) {
+    const catalogName = ADDON_NAME || DEFAULT_ADDON_NAME;
+    catalogs.push(
+      { type: 'movie', id: 'nzbdav_completed', name: catalogName, pageSize: 20, extra: [{ name: 'skip' }] },
+      { type: 'series', id: 'nzbdav_completed', name: catalogName, pageSize: 20, extra: [{ name: 'skip' }] }
+    );
+    resources.push('catalog', 'meta');
+    idPrefixes.push('nzbdav');
+  }
+
   res.json({
     id: STREAMING_MODE === 'native' ? 'com.usenet.streamer.native' : 'com.usenet.streamer',
     version: ADDON_VERSION,
     name: ADDON_NAME,
     description,
     logo: `${ADDON_BASE_URL.replace(/\/$/, '')}/assets/icon.png`,
-    resources: ['stream'],
+    resources,
     types: ['movie', 'series', 'channel', 'tv'],
+<<<<<<< HEAD
     catalogs: [],
     idPrefixes: ['tt', 'tvdb', 'pt']
+=======
+    catalogs,
+    idPrefixes
+>>>>>>> upstream/master
   });
 }
 
@@ -1107,11 +1175,109 @@ function manifestHandler(req, res) {
   app.get(route, manifestHandler);
 });
 
+async function catalogHandler(req, res) {
+  if (STREAMING_MODE === 'native' || NZBDAV_HISTORY_CATALOG_LIMIT <= 0) {
+    res.status(404).json({ metas: [] });
+    return;
+  }
+
+  const { type, id } = req.params;
+  if (id !== 'nzbdav_completed') {
+    res.status(404).json({ metas: [] });
+    return;
+  }
+
+  try {
+    nzbdavService.ensureNzbdavConfigured();
+  } catch (error) {
+    res.status(500).json({ metas: [], error: error.message });
+    return;
+  }
+
+  const skip = Math.max(0, parseInt(req.query.skip || '0', 10) || 0);
+  const limit = Math.max(0, Math.min(200, NZBDAV_HISTORY_CATALOG_LIMIT));
+  if (limit === 0) {
+    res.json({ metas: [] });
+    return;
+  }
+
+  const categoryForType = nzbdavService.getNzbdavCategory(type);
+  const historyMap = await nzbdavService.fetchCompletedNzbdavHistory([categoryForType], limit + skip);
+  const entries = Array.from(historyMap.values());
+  const slice = entries.slice(skip, skip + limit);
+  const poster = `${ADDON_BASE_URL.replace(/\/$/, '')}/assets/icon.png`;
+
+  const metas = slice.map((entry) => {
+    const name = entry.jobName || 'NZBDav Completed';
+    return {
+      id: `nzbdav:${entry.nzoId}`,
+      type,
+      name,
+      poster,
+    };
+  });
+
+  res.json({ metas });
+}
+
+['/catalog/:type/:id.json', '/:token/catalog/:type/:id.json'].forEach((route) => {
+  app.get(route, catalogHandler);
+});
+
+async function metaHandler(req, res) {
+  if (STREAMING_MODE === 'native' || NZBDAV_HISTORY_CATALOG_LIMIT <= 0) {
+    res.status(404).json({ meta: null });
+    return;
+  }
+  const { type, id } = req.params;
+  if (!id || !id.startsWith('nzbdav:')) {
+    res.status(404).json({ meta: null });
+    return;
+  }
+
+  try {
+    nzbdavService.ensureNzbdavConfigured();
+  } catch (error) {
+    res.status(500).json({ meta: null, error: error.message });
+    return;
+  }
+
+  const nzoId = id.slice('nzbdav:'.length).trim();
+  if (!nzoId) {
+    res.status(404).json({ meta: null });
+    return;
+  }
+
+  const categoryForType = nzbdavService.getNzbdavCategory(type);
+  const historyMap = await nzbdavService.fetchCompletedNzbdavHistory([categoryForType], Math.max(50, NZBDAV_HISTORY_CATALOG_LIMIT));
+  const match = Array.from(historyMap.values()).find((entry) => String(entry.nzoId) === String(nzoId));
+  if (!match) {
+    res.status(404).json({ meta: null });
+    return;
+  }
+
+  const poster = `${ADDON_BASE_URL.replace(/\/$/, '')}/assets/icon.png`;
+  res.json({
+    meta: {
+      id: `nzbdav:${match.nzoId}`,
+      type,
+      name: match.jobName || 'NZBDav Completed',
+      poster,
+    }
+  });
+}
+
+['/meta/:type/:id.json', '/:token/meta/:type/:id.json'].forEach((route) => {
+  app.get(route, metaHandler);
+});
+
 async function streamHandler(req, res) {
   const requestStartTs = Date.now();
   const { type, id } = req.params;
   console.log(`[REQUEST] Received request for ${type} ID: ${id}`, { ts: new Date(requestStartTs).toISOString() });
   let triagePrewarmPromise = null;
+
+  const addonBaseUrl = ADDON_BASE_URL.replace(/\/$/, '');
 
   let baseIdentifier = id;
   if (type === 'series' && typeof id === 'string') {
@@ -1128,6 +1294,7 @@ async function streamHandler(req, res) {
   let incomingImdbId = null;
   let incomingTvdbId = null;
   let incomingSpecialId = null;
+  let incomingNzbdavId = null;
 
   if (/^tt\d+$/i.test(baseIdentifier)) {
     incomingImdbId = baseIdentifier.startsWith('tt') ? baseIdentifier : `tt${baseIdentifier}`;
@@ -1151,10 +1318,18 @@ async function streamHandler(req, res) {
         break;
       }
     }
+    if (!incomingSpecialId && lowerIdentifier.startsWith('nzbdav:')) {
+      const remainder = baseIdentifier.slice('nzbdav:'.length);
+      if (remainder) {
+        incomingNzbdavId = remainder.trim();
+        baseIdentifier = `nzbdav:${incomingNzbdavId}`;
+      }
+    }
   }
 
   const isSpecialRequest = Boolean(incomingSpecialId);
-  const requestLacksIdentifiers = !incomingImdbId && !incomingTvdbId;
+  const isNzbdavRequest = Boolean(incomingNzbdavId);
+  const requestLacksIdentifiers = !incomingImdbId && !incomingTvdbId && !isSpecialRequest && !isNzbdavRequest;
 
   if (requestLacksIdentifiers && !isSpecialRequest) {
     res.status(400).json({ error: `Unsupported ID prefix for indexer manager search: ${baseIdentifier}` });
@@ -1171,6 +1346,55 @@ async function streamHandler(req, res) {
       nzbdavService.ensureNzbdavConfigured();
     }
     triagePrewarmPromise = triggerRequestTriagePrewarm();
+
+    if (isNzbdavRequest) {
+      if (STREAMING_MODE === 'native') {
+        res.status(400).json({ error: 'NZBDav catalog is only available in NZBDav mode.' });
+        return;
+      }
+
+      const categoryForType = nzbdavService.getNzbdavCategory(type);
+      const historyMap = await nzbdavService.fetchCompletedNzbdavHistory([categoryForType], Math.max(50, NZBDAV_HISTORY_CATALOG_LIMIT || 50));
+      const match = Array.from(historyMap.values()).find((entry) => String(entry.nzoId) === String(incomingNzbdavId));
+      if (!match) {
+        res.status(404).json({ error: 'NZBDav history entry not found.' });
+        return;
+      }
+
+      const tokenSegment = ADDON_SHARED_SECRET ? `/${ADDON_SHARED_SECRET}` : '';
+      const rawFilename = (match.jobName || 'stream').toString().trim();
+      const normalizedFilename = rawFilename
+        .replace(/[\\/:*?"<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const fileBase = normalizedFilename || 'stream';
+      const hasVideoExt = /\.(mkv|mp4|m4v|avi|mov|wmv|mpg|mpeg|ts|webm)$/i.test(fileBase);
+      const fileWithExt = hasVideoExt ? fileBase : `${fileBase}.mkv`;
+      const encodedFilename = encodeURIComponent(fileWithExt);
+      const baseParams = new URLSearchParams({
+        type,
+        id,
+        historyNzoId: String(match.nzoId),
+      });
+      if (match.jobName) baseParams.set('historyJobName', match.jobName);
+      if (match.category) baseParams.set('historyCategory', match.category);
+      const streamUrl = `${addonBaseUrl}${tokenSegment}/nzb/stream/${encodedFilename}?${baseParams.toString()}`;
+
+      const stream = {
+        title: match.jobName || 'NZBDav Completed',
+        name: match.jobName || 'NZBDav Completed',
+        url: streamUrl,
+        behaviorHints: {
+          notWebReady: true,
+          cached: true,
+          cachedFromHistory: true,
+          filename: match.jobName || undefined,
+        }
+      };
+
+      res.json({ streams: [stream] });
+      return;
+    }
 
     const requestedEpisode = parseRequestedEpisode(type, id, req.query || {});
     const streamCacheKey = STREAM_CACHE_MAX_ENTRIES > 0
@@ -1630,13 +1854,28 @@ async function streamHandler(req, res) {
 
       console.log('[REQUEST] Resolved title/year', { movieTitle, releaseYear, elapsedMs: Date.now() - requestStartTs });
 
+      // Strip subtitle after colon for series only (e.g., "Show Name: The Subtitle" → "Show Name")
+      const stripSeriesSubtitle = (title) => {
+        if (!title) return title;
+        const colonIdx = title.indexOf(':');
+        if (colonIdx > 0 && colonIdx < title.length - 1) {
+          const afterColon = title.slice(colonIdx + 1).trim();
+          // Only strip if it's not a year
+          if (!/^\d{4}$/.test(afterColon)) {
+            return title.slice(0, colonIdx).trim();
+          }
+        }
+        return title;
+      };
+      const searchTitle = type === 'series' ? stripSeriesSubtitle(movieTitle) : movieTitle;
+
       // Continue with text-based searches using TMDb titles
       const textQueryParts = [];
       let tmdbLocalizedQuery = null;
       let easynewsSearchParams = null;
       let textQueryFallbackValue = null;
-      if (movieTitle) {
-        textQueryParts.push(movieTitle);
+      if (searchTitle) {
+        textQueryParts.push(searchTitle);
       }
       if (type === 'movie' && Number.isFinite(releaseYear)) {
         textQueryParts.push(String(releaseYear));
@@ -1648,6 +1887,7 @@ async function streamHandler(req, res) {
       const shouldAddTextSearch = shouldForceTextSearch || (!INDEXER_MANAGER_STRICT_ID_MATCH && !incomingTvdbId);
 
       if (shouldAddTextSearch) {
+<<<<<<< HEAD
         const textQueryCandidate = textQueryParts.join(' ').trim();
         const isEpisodeOnly = /^s\d{2}e\d{2}$/i.test(textQueryCandidate) && !movieTitle;
         const isYearOnly = /^\d{4}$/.test(textQueryCandidate);
@@ -1669,42 +1909,70 @@ async function streamHandler(req, res) {
             }
           } else {
             console.log(`${INDEXER_LOG_PREFIX} Skipping text search plan; will use TMDb titles instead`);
+=======
+        const hasTmdbTitles = metaSources.some(s => s?._tmdbTitles?.length > 0);
+        const hasHumanTitleMeta = Boolean(movieTitle && movieTitle.trim());
+        if (!hasTmdbTitles && !hasHumanTitleMeta) {
+          console.log(`${INDEXER_LOG_PREFIX} Skipping text search plans (no TMDb/Cinemeta title)`);
+        } else {
+          const textQueryCandidate = textQueryParts.join(' ').trim();
+          const isEpisodeOnly = /^s\d{2}e\d{2}$/i.test(textQueryCandidate) && !movieTitle;
+          const isYearOnly = /^\d{4}$/.test(textQueryCandidate);
+          if (strictTextMode && isEpisodeOnly) {
+            console.log(`${INDEXER_LOG_PREFIX} Skipping episode-only text plan (no title)`);
+          } else if (strictTextMode && isYearOnly && (!movieTitle || !movieTitle.trim())) {
+            console.log(`${INDEXER_LOG_PREFIX} Skipping year-only text plan (strict mode, no title)`);
+          } else {
+            const rawFallback = textQueryCandidate.trim();
+            textQueryFallbackValue = tmdbService.normalizeToAscii(rawFallback);
+            if (textQueryFallbackValue && textQueryFallbackValue !== rawFallback) {
+              console.log(`${INDEXER_LOG_PREFIX} Normalized text query to ASCII`, { original: rawFallback, normalized: textQueryFallbackValue });
+            }
+            const normalizedValue = (textQueryFallbackValue || '').trim();
+            const normalizedYearOnly = /^\d{4}$/.test(normalizedValue);
+            const normalizedEpisodeOnly = /^s\d{2}e\d{2}$/i.test(normalizedValue) || /^s\d{2}$/i.test(normalizedValue) || /^e\d{2}$/i.test(normalizedValue);
+            const rawHadNonAscii = /[^\x00-\x7F]/.test(rawFallback);
+            if ((normalizedYearOnly || normalizedEpisodeOnly) && rawHadNonAscii) {
+              console.log(`${INDEXER_LOG_PREFIX} Skipping text search plan (normalized to episode/year only)`, { original: rawFallback, normalized: normalizedValue });
+            } else if (normalizedValue) {
+              const addedTextPlan = addPlan('search', { rawQuery: textQueryFallbackValue });
+              if (addedTextPlan) {
+                console.log(`${INDEXER_LOG_PREFIX} Added text search plan`, { query: textQueryFallbackValue });
+              } else {
+                console.log(`${INDEXER_LOG_PREFIX} Text search plan already present (deduped)`, { query: textQueryFallbackValue });
+              }
+            } else {
+              console.log(`${INDEXER_LOG_PREFIX} Skipping text search plan (empty after ASCII normalization); will use TMDb titles instead`);
+            }
+>>>>>>> upstream/master
           }
         }
 
         // TMDb multi-language searches: add search plans for each configured language
         const tmdbTitles = metaSources.find(s => s?._tmdbTitles)?._tmdbTitles;
         if (tmdbTitles && tmdbTitles.length > 0 && !isSpecialRequest) {
-          console.log(`[TMDB] Adding ${tmdbTitles.length} language-specific search plans`);
+          console.log(`[TMDB] Adding up to ${tmdbTitles.length} normalized TMDb search plans`);
           tmdbTitles.forEach((titleObj) => {
-            let localizedQuery = titleObj.title;
+            const normalizedBase = (titleObj.asciiTitle || '').trim();
+            if (!normalizedBase) {
+              console.log(`${INDEXER_LOG_PREFIX} Skipping TMDb title with no ASCII representation`, { language: titleObj.language, title: titleObj.title });
+              return;
+            }
+
+            let normalizedQuery = normalizedBase;
             if (type === 'movie' && Number.isFinite(releaseYear)) {
-              localizedQuery = `${localizedQuery} ${releaseYear}`;
+              normalizedQuery = `${normalizedQuery} ${releaseYear}`;
             } else if (type === 'series' && Number.isFinite(seasonNum) && Number.isFinite(episodeNum)) {
-              localizedQuery = `${localizedQuery} S${String(seasonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`;
+              normalizedQuery = `${normalizedQuery} S${String(seasonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`;
             }
-            const added = addPlan('search', { rawQuery: localizedQuery });
+
+            const added = addPlan('search', { rawQuery: normalizedQuery });
             if (added) {
-              console.log(`${INDEXER_LOG_PREFIX} Added TMDb ${titleObj.language} search plan`, { query: localizedQuery });
+              console.log(`${INDEXER_LOG_PREFIX} Added normalized TMDb ${titleObj.language} search plan`, { query: normalizedQuery });
             }
 
-            // Add ASCII fallback if different
-            if (titleObj.asciiTitle && titleObj.asciiTitle !== titleObj.title) {
-              let asciiQuery = titleObj.asciiTitle;
-              if (type === 'movie' && Number.isFinite(releaseYear)) {
-                asciiQuery = `${asciiQuery} ${releaseYear}`;
-              } else if (type === 'series' && Number.isFinite(seasonNum) && Number.isFinite(episodeNum)) {
-                asciiQuery = `${asciiQuery} S${String(seasonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`;
-              }
-              const addedAscii = addPlan('search', { rawQuery: asciiQuery });
-              if (addedAscii) {
-                console.log(`${INDEXER_LOG_PREFIX} Added TMDb ${titleObj.language} ASCII search plan`, { query: asciiQuery });
-              }
-            }
-
-            // Store first TMDb query for Easynews fallback
             if (!tmdbLocalizedQuery) {
-              tmdbLocalizedQuery = localizedQuery;
+              tmdbLocalizedQuery = normalizedQuery;
             }
           });
         }
@@ -2141,6 +2409,7 @@ async function streamHandler(req, res) {
       sortMode: activeSortMode,
       preferredLanguages: resolvedPreferredLanguages,
       maxSizeBytes: effectiveMaxSizeBytes,
+      releaseExclusions: RELEASE_EXCLUSIONS,
       allowedResolutions: ALLOWED_RESOLUTIONS,
       resolutionLimitPerQuality: RESOLUTION_LIMIT_PER_QUALITY,
     });
@@ -2225,19 +2494,28 @@ async function streamHandler(req, res) {
     const hasPendingRetries = triagePool.some((candidate) => pendingStatuses.has(getDecisionStatus(candidate)));
     const hasVerifiedResult = triagePool.some((candidate) => getDecisionStatus(candidate) === 'verified');
     let triageEligibleResults = [];
+    const paidIndexerLimitMap = buildPaidIndexerLimitMap(ACTIVE_NEWZNAB_CONFIGS);
+    const getIndexerKey = (candidate) => normalizeIndexerToken(candidate?.indexerId || candidate?.indexer);
 
     if (hasPendingRetries) {
       triageEligibleResults = prioritizeTriageCandidates(triagePool, TRIAGE_MAX_CANDIDATES, {
         shouldInclude: (candidate) => pendingStatuses.has(getDecisionStatus(candidate)),
+        perIndexerLimitMap: paidIndexerLimitMap,
+        getIndexerKey,
       });
     } else if (!hasVerifiedResult) {
       triageEligibleResults = prioritizeTriageCandidates(triagePool, TRIAGE_MAX_CANDIDATES, {
         shouldInclude: (candidate) => !getDecisionStatus(candidate),
+        perIndexerLimitMap: paidIndexerLimitMap,
+        getIndexerKey,
       });
     }
 
     if (triageEligibleResults.length === 0 && triageDecisions.size === 0) {
-      triageEligibleResults = prioritizeTriageCandidates(triagePool, TRIAGE_MAX_CANDIDATES);
+      triageEligibleResults = prioritizeTriageCandidates(triagePool, TRIAGE_MAX_CANDIDATES, {
+        perIndexerLimitMap: paidIndexerLimitMap,
+        getIndexerKey,
+      });
     }
     const candidateHasConclusiveDecision = (candidate) => {
       const decision = triageDecisions.get(candidate.downloadUrl);
@@ -2301,10 +2579,11 @@ async function streamHandler(req, res) {
             const statusCounts = {};
             let loggedSamples = 0;
             const sampleLimit = 5;
+            const logDecisionSamples = false;
             triageDecisions.forEach((decision, downloadUrl) => {
               const status = decision?.status || 'unknown';
               statusCounts[status] = (statusCounts[status] || 0) + 1;
-              if (loggedSamples < sampleLimit) {
+              if (logDecisionSamples && loggedSamples < sampleLimit) {
                 console.log('[NZB TRIAGE] Decision sample', {
                   status,
                   blockers: decision?.blockers || [],
@@ -2316,7 +2595,7 @@ async function streamHandler(req, res) {
                 loggedSamples += 1;
               }
             });
-            if (triageDecisions.size > sampleLimit) {
+            if (logDecisionSamples && triageDecisions.size > sampleLimit) {
               console.log(`[NZB TRIAGE] (${triageDecisions.size - sampleLimit}) additional decisions omitted from sample log`);
             }
             console.log('[NZB TRIAGE] Decision status breakdown', statusCounts);
@@ -2427,13 +2706,12 @@ async function streamHandler(req, res) {
       }
     }
 
-    const addonBaseUrl = ADDON_BASE_URL.replace(/\/$/, '');
-
     let triageLogCount = 0;
     let triageLogSuppressed = false;
     const activePreferredLanguages = resolvedPreferredLanguages;
 
     const instantStreams = [];
+    const verifiedStreams = [];
     const regularStreams = [];
 
     finalNzbResults.forEach((result) => {
@@ -2446,7 +2724,13 @@ async function streamHandler(req, res) {
       const sizeString = sizeInGB ? `${sizeInGB} GB` : 'Size Unknown';
       const releaseInfo = result.release || {};
       const releaseLanguages = Array.isArray(releaseInfo.languages) ? releaseInfo.languages : [];
+<<<<<<< HEAD
       const sourceLanguage = result.language || null;
+=======
+      const releaseLanguageLabels = resolveLanguageLabels(releaseLanguages);
+      const sourceLanguage = result.language || null;
+      const sourceLanguageLabel = resolveLanguageLabel(sourceLanguage);
+>>>>>>> upstream/master
       const qualityMatch = result.title?.match(/(4320p|2160p|1440p|1080p|720p|576p|540p|480p|360p|240p|8k|4k|uhd)/i);
       const detectedResolutionToken = releaseInfo.resolution
         || (qualityMatch ? normalizeResolutionToken(qualityMatch[0]) : null);
@@ -2463,11 +2747,22 @@ async function streamHandler(req, res) {
       });
       const qualitySummary = qualityParts.join(' ');
       const quality = resolutionBadge || qualityLabel || '';
+<<<<<<< HEAD
       const languageLabel = releaseLanguages.length > 0 ? releaseLanguages.join(', ') : null;
       const preferredLanguageMatches = activePreferredLanguages.length > 0
         ? getPreferredLanguageMatches(result, activePreferredLanguages)
         : [];
       const matchedPreferredLanguage = preferredLanguageMatches.length > 0 ? preferredLanguageMatches[0] : null;
+=======
+      const languageLabel = releaseLanguageLabels.length > 0
+        ? releaseLanguageLabels.join(', ')
+        : (sourceLanguageLabel || null);
+      const preferredLanguageMatches = activePreferredLanguages.length > 0
+        ? getPreferredLanguageMatches(result, activePreferredLanguages)
+        : [];
+      const preferredLanguageLabels = resolveLanguageLabels(preferredLanguageMatches.map(resolveLanguageLabel));
+      const matchedPreferredLanguage = preferredLanguageLabels.length > 0 ? preferredLanguageLabels[0] : null;
+>>>>>>> upstream/master
       const preferredLanguageHit = preferredLanguageMatches.length > 0;
 
       const baseParams = new URLSearchParams({
@@ -2520,6 +2815,7 @@ async function streamHandler(req, res) {
       }
       let triagePriority = 1;
       let triageTag = null;
+<<<<<<< HEAD
 
       if (triageStatus === 'verified') {
         triagePriority = 0;
@@ -2746,8 +3042,383 @@ async function streamHandler(req, res) {
         // });
       }
     });
+=======
+>>>>>>> upstream/master
 
-    const streams = instantStreams.concat(regularStreams);
+      if (triageStatus === 'verified') {
+        triagePriority = 0;
+        triageTag = '✅';
+      } else if (triageStatus === 'unverified' || triageStatus === 'unverified_7z') {
+        triageTag = '⚠️';
+      } else if (triageStatus === 'blocked') {
+        triagePriority = 2;
+        triageTag = '🚫';
+      } else if (triageStatus === 'fetch-error') {
+        triagePriority = 2;
+        triageTag = '⚠️';
+      } else if (triageStatus === 'error') {
+        triagePriority = 2;
+        triageTag = '⚠️';
+      } else if (triageStatus === 'pending' || triageStatus === 'skipped') {
+        if (triageOutcome?.timedOut) triageTag = '⏱️';
+      }
+
+      const archiveFindings = triageInfo?.archiveFindings || [];
+      const archiveStatuses = archiveFindings.map((finding) => String(finding?.status || '').toLowerCase());
+      const archiveFailureTokens = new Set([
+        'rar-compressed',
+        'rar-encrypted',
+        'rar-solid',
+        'rar5-unsupported',
+        'sevenzip-unsupported',
+        'archive-not-found',
+        'archive-no-segments',
+        'rar-insufficient-data',
+        'rar-header-not-found',
+      ]);
+      const passedArchiveCheck = archiveStatuses.some((status) => status === 'rar-stored' || status === 'sevenzip-stored');
+      const failedArchiveCheck = (triageInfo?.blockers || []).some((blocker) => archiveFailureTokens.has(blocker))
+        || archiveStatuses.some((status) => archiveFailureTokens.has(status));
+      let archiveCheckStatus = 'not-run';
+      if (triageInfo) {
+        if (failedArchiveCheck) archiveCheckStatus = 'failed';
+        else if (passedArchiveCheck) archiveCheckStatus = 'passed';
+        else if (archiveFindings.length > 0) archiveCheckStatus = 'inconclusive';
+      }
+
+      const missingArticlesFailure = (triageInfo?.blockers || []).includes('missing-articles')
+        || archiveStatuses.includes('segment-missing');
+      const missingArticlesSuccess = archiveStatuses.includes('segment-ok')
+        || archiveStatuses.includes('sevenzip-untested');
+      let missingArticlesStatus = 'not-run';
+      if (triageInfo) {
+        if (missingArticlesFailure) missingArticlesStatus = 'failed';
+        else if (missingArticlesSuccess) missingArticlesStatus = 'passed';
+        else if (archiveFindings.length > 0) missingArticlesStatus = 'inconclusive';
+      }
+
+      if (triageApplied || triageDerivedFromTitle) {
+        // console.log('[STREMIO][TRIAGE] Stream decision', {
+        //   title: result.title,
+        //   downloadUrl: result.downloadUrl,
+        //   indexer: result.indexer,
+        //   triageStatus,
+        //   triageApplied,
+        //   triageDerivedFromTitle,
+        //   blockers: triageInfo?.blockers || [],
+        //   warnings: triageInfo?.warnings || [],
+        //   archiveFindings,
+        //   archiveCheckStatus,
+        //   missingArticlesStatus,
+        //   timedOut: Boolean(triageOutcome?.timedOut),
+        //   decisionSource: triageApplied ? 'direct' : 'title-fallback',
+        // });
+      }
+
+      if (historySlot?.nzoId) {
+        baseParams.set('historyNzoId', historySlot.nzoId);
+        if (historySlot.jobName) {
+          baseParams.set('historyJobName', historySlot.jobName);
+        }
+        if (historySlot.category) {
+          baseParams.set('historyCategory', historySlot.category);
+        }
+      }
+
+      const tokenSegment = ADDON_SHARED_SECRET ? `/${ADDON_SHARED_SECRET}` : '';
+      const rawFilename = (result.title || 'stream').toString().trim();
+      const normalizedFilename = rawFilename
+        .replace(/[\\/:*?"<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const fileBase = normalizedFilename || 'stream';
+      const hasVideoExt = /\.(mkv|mp4|m4v|avi|mov|wmv|mpg|mpeg|ts|webm)$/i.test(fileBase);
+      const fileWithExt = hasVideoExt ? fileBase : `${fileBase}.mkv`;
+      const encodedFilename = encodeURIComponent(fileWithExt);
+      const streamUrl = `${addonBaseUrl}${tokenSegment}/nzb/stream/${encodedFilename}?${baseParams.toString()}`;
+      const tags = [];
+      if (triageTag) tags.push(triageTag);
+      if (isInstant && STREAMING_MODE !== 'native') tags.push('⚡ Instant');
+      if (preferredLanguageLabels.length > 0) {
+        preferredLanguageLabels.forEach((language) => tags.push(language));
+      }
+      // quality summary now part of name; keep tags focused on status/language/size
+      if (languageLabel) tags.push(`🌐 ${languageLabel}`);
+      if (sizeString) tags.push(sizeString);
+      const addonLabel = ADDON_NAME || DEFAULT_ADDON_NAME;
+
+      const tagsString = tags.filter(Boolean).join(' • ');
+
+      const namingContext = {
+        addon: addonLabel,
+        title: result.title || '',
+        filename: normalizedFilename || '',
+        indexer: result.indexer || '',
+        size: sizeString || '',
+        quality: qualitySummary || quality || '',
+        source: result.source || releaseInfo.source || '',
+        codec: result.codec || releaseInfo.codec || '',
+        group: result.group || releaseInfo.group || '',
+        health: triageTag || '',
+        languages: languageLabel || '',
+        tags: tagsString,
+        resolution: detectedResolutionToken || result.resolution || releaseInfo.resolution || '',
+        container: result.container || releaseInfo.container || '',
+        hdr: (result.hdrList || releaseInfo.hdrList || []).join(' | '),
+        audio: (result.audioList || releaseInfo.audioList || []).join(' '),
+      };
+
+      // Add nested context for AIOStreams template compatibility
+      // We map our flat properties to the expected 'stream' object
+      namingContext.stream = {
+        proxied: true, // We proxy everything via NZBDav/Stremio
+        private: false, // Public Usenet
+        resolution: namingContext.resolution,
+        upscaled: false, // We don't detect upscaling yet
+        quality: quality || namingContext.resolution,
+        encode: namingContext.codec,
+        type: type || 'movie',
+        visualTags: (result.hdrList || releaseInfo.hdrList || []),
+        audioTags: (result.audioList || releaseInfo.audioList || []),
+        audioChannels: [], // Not strictly parsed yet, usually part of audioTags
+        seeders: 0, // Usenet doesn't have seeders
+        size: result.size || 0, // Raw bytes
+        folderSize: 0,
+        indexer: namingContext.indexer,
+        languages: releaseLanguageLabels.length > 0 ? releaseLanguageLabels : (sourceLanguageLabel ? [sourceLanguageLabel] : []),
+        network: '', // Not strictly tracked
+        filename: namingContext.filename,
+        message: namingContext.health, // Map health status to message
+        health: namingContext.health, // Alias for clear naming
+        releaseGroup: namingContext.group, // AIOStreams uses releaseGroup
+        // Additional mappings
+        shortName: namingContext.indexer,
+        cached: isInstant || Boolean(triageTag && triageTag.includes('✅')),
+        instant: isInstant
+      };
+
+      // Service context (representing the provider/addon logic)
+      namingContext.service = {
+        shortName: 'Usenet',
+        cached: isInstant || Boolean(triageTag && triageTag.includes('✅')),
+        instant: isInstant
+      };
+
+      // Addon context
+      namingContext.addon = {
+        name: addonLabel
+      };
+
+      const buildPatternFromTokenList = (rawPattern, variant, defaultPattern) => {
+        if (rawPattern && typeof rawPattern === 'string' && rawPattern.includes('{')) {
+          return rawPattern;
+        }
+        const normalizedList = String(rawPattern || '')
+          .replace(/\band\b/gi, ',')
+          .replace(/[;|]/g, ',');
+        const tokens = normalizedList
+          .split(',')
+          .map((token) => token.trim())
+          .filter(Boolean);
+        if (tokens.length === 0) return defaultPattern;
+
+        const shortTokenMap = {
+          addon: '{addon.name}',
+          instant: '{stream.instant::istrue["⚡"||""]}',
+          health: '{stream.health::exists["{stream.health}"||""]}',
+          quality: '{stream.quality::exists["{stream.quality}"||""]}',
+          resolution: '{stream.resolution::exists["{stream.resolution}"||""]}',
+          source: '{stream.source::exists["{stream.source}"||""]}',
+          codec: '{stream.encode::exists["{stream.encode}"||""]}',
+          group: '{stream.releaseGroup::exists["{stream.releaseGroup}"||""]}',
+          size: '{stream.size::>0["{stream.size::bytes}"||""]}',
+          languages: '{stream.languages::join(" ")::exists["{stream.languages::join(\" \")}"||""]}',
+          indexer: '{stream.indexer::exists["{stream.indexer}"||""]}',
+          filename: '{stream.filename::exists["{stream.filename}"||""]}',
+          tags: '{tags::exists["{tags}"||""]}',
+        };
+
+        const longTokenMap = {
+          filename: '{stream.filename::exists["📄 {stream.filename}"||""]}',
+          source: '{stream.source::exists["🎥 {stream.source}"||""]}',
+          codec: '{stream.encode::exists["🎞️ {stream.encode}"||""]}',
+          resolution: '{stream.resolution::exists["🖥️ {stream.resolution}"||""]}',
+          visual: '{stream.visualTags::join(" | ")::exists["📺 {stream.visualTags::join(\" | \")}"||""]}',
+          audio: '{stream.audioTags::join(" ")::exists["🎧 {stream.audioTags::join(\" \")}"||""]}',
+          group: '{stream.releaseGroup::exists["👥 {stream.releaseGroup}"||""]}',
+          size: '{stream.size::>0["📦 {stream.size::bytes}"||""]}',
+          languages: '{stream.languages::join(" ")::exists["🌎 {stream.languages::join(\" \")}"||""]}',
+          indexer: '{stream.indexer::exists["🔎 {stream.indexer}"||""]}',
+          health: '{stream.health::exists["🧪 {stream.health}"||""]}',
+          instant: '{stream.instant::istrue["⚡ Instant"||""]}',
+          quality: '{stream.quality::exists["✨ {stream.quality}"||""]}',
+          tags: '{tags::exists["🏷️ {tags}"||""]}',
+        };
+
+        const tokenMap = variant === 'long' ? longTokenMap : shortTokenMap;
+        const parts = tokens
+          .map((token) => tokenMap[token.toLowerCase()] || null)
+          .filter(Boolean);
+
+        if (parts.length === 0) return defaultPattern;
+        return variant === 'long' ? parts.join('\n') : parts.join(' ');
+      };
+
+      // Default AIOStreams template
+      const defaultDescriptionPattern = '{stream.filename::exists["📄 {stream.filename}\n"||""]}{stream.source::exists["🎥 {stream.source} "||""]}{stream.encode::exists["🎞️ {stream.encode}\n"||"\n"]}{stream.visualTags::join(\' | \')::exists["📺 {stream.visualTags::join(\' | \')}\n"||""]}{stream.audioTags::join(\' \')::exists["🎧 {stream.audioTags::join(\' \')}\n"||""]}{stream.releaseGroup::exists["👥 {stream.releaseGroup}\n"||""]}{stream.size::>0["📦 {stream.size::bytes}\n"||""]}{stream.languages::join(\' \')::exists["🌎 {stream.languages::join(\' \')}\n"||""]}{stream.indexer::exists["🔎 {stream.indexer}"||""]}';
+      const effectiveDescriptionPattern = buildPatternFromTokenList(NZB_NAMING_PATTERN, 'long', defaultDescriptionPattern);
+      const formattedTitle = formatStreamTitle(effectiveDescriptionPattern, namingContext, defaultDescriptionPattern);
+
+      const defaultNamePattern = '{addon.name}{stream.instant::istrue[" ⚡"||""]}{stream.health::exists[" {stream.health}"||""]} {stream.quality}';
+      const effectiveNamePattern = buildPatternFromTokenList(NZB_DISPLAY_NAME_PATTERN, 'short', defaultNamePattern);
+      const formattedName = formatStreamTitle(effectiveNamePattern, namingContext, defaultNamePattern);
+
+      // Build behavior hints based on streaming mode
+      let behaviorHints;
+      if (STREAMING_MODE === 'native') {
+        // Native mode: minimal behaviorHints for Stremio v5 native NZB streaming
+        behaviorHints = {
+          bingeGroup: `usenetstreamer-${detectedResolutionToken || 'unknown'}`,
+          videoSize: result.size || undefined,
+          filename: result.title || undefined,
+        };
+      } else {
+        // NZBDav mode: WebDAV-based streaming
+        behaviorHints = {
+          notWebReady: true,
+          filename: result.title || undefined,
+        };
+        if (isInstant) {
+          behaviorHints.cached = true;
+          if (historySlot) {
+            behaviorHints.cachedFromHistory = true;
+          }
+        }
+      }
+
+      if (triageApplied && triageLogCount < 10) {
+        const archiveSampleEntries = [];
+        (triageInfo?.archiveFindings || []).forEach((finding) => {
+          const samples = finding?.details?.sampleEntries;
+          if (Array.isArray(samples)) {
+            samples.forEach((entry) => {
+              if (entry && !archiveSampleEntries.includes(entry)) {
+                archiveSampleEntries.push(entry);
+              }
+            });
+          } else if (finding?.details?.name && !archiveSampleEntries.includes(finding.details.name)) {
+            archiveSampleEntries.push(finding.details.name);
+          }
+        });
+        // console.log('[NZB TRIAGE] Stream candidate status', {
+        //   title: result.title,
+        //   downloadUrl: result.downloadUrl,
+        //   status: triageStatus,
+        //   triageApplied,
+        //   triagePriority,
+        //   blockers: triageInfo?.blockers || [],
+        //   warnings: triageInfo?.warnings || [],
+        //   archiveFindings: triageInfo?.archiveFindings || [],
+        //   archiveSampleEntries,
+        //   archiveCheckStatus,
+        //   missingArticlesStatus,
+        //   timedOut: Boolean(triageOutcome?.timedOut)
+        // });
+        triageLogCount += 1;
+      } else if (!triageApplied) {
+        // Skip logging for streams that were never part of the triage batch
+      } else if (!triageLogSuppressed) {
+        console.log('[NZB TRIAGE] Additional stream triage logs suppressed');
+        triageLogSuppressed = true;
+      }
+
+      // Build the stream object based on streaming mode
+      let stream;
+      if (STREAMING_MODE === 'native') {
+        // Native mode: Stremio v5 native NZB streaming
+        const nntpServers = buildNntpServersArray();
+        stream = {
+          name: formattedName,
+          description: formattedTitle,
+          nzbUrl: result.downloadUrl,
+          servers: nntpServers.length > 0 ? nntpServers : undefined,
+          url: undefined,
+          infoHash: undefined,
+          behaviorHints,
+        };
+      } else {
+        // NZBDav mode: WebDAV-based streaming
+        stream = {
+          title: formattedTitle,
+          name: formattedName,
+          url: streamUrl,
+          behaviorHints,
+          meta: {
+            originalTitle: result.title,
+            indexer: result.indexer,
+            size: result.size,
+            quality,
+            age: result.age,
+            type: 'nzb',
+            cached: Boolean(isInstant),
+            cachedFromHistory: Boolean(historySlot),
+            languages: releaseLanguages,
+            indexerLanguage: sourceLanguage,
+            resolution: detectedResolutionToken || null,
+            preferredLanguageMatch: preferredLanguageHit,
+            preferredLanguageName: matchedPreferredLanguage,
+            preferredLanguageNames: preferredLanguageMatches,
+          }
+        };
+
+        // Add health check metadata for NZBDav mode
+        if (triageTag || triageInfo || triageOutcome?.timedOut || !triageApplied) {
+          if (triageInfo) {
+            stream.meta.healthCheck = {
+              status: triageStatus,
+              blockers: triageInfo.blockers || [],
+              warnings: triageInfo.warnings || [],
+              fileCount: triageInfo.fileCount,
+              archiveCheck: archiveCheckStatus,
+              missingArticlesCheck: missingArticlesStatus,
+              applied: triageApplied,
+              inheritedFromTitle: triageDerivedFromTitle,
+            };
+            stream.meta.healthCheck.archiveFindings = archiveFindings;
+            if (triageInfo.sourceDownloadUrl) {
+              stream.meta.healthCheck.sourceDownloadUrl = triageInfo.sourceDownloadUrl;
+            }
+          } else {
+            stream.meta.healthCheck = {
+              status: triageOutcome?.timedOut ? 'pending' : 'not-run',
+              applied: false,
+            };
+          }
+        }
+      }
+
+      if (isInstant) {
+        instantStreams.push(stream);
+      } else if (triageStatus === 'verified') {
+        verifiedStreams.push(stream);
+      } else {
+        regularStreams.push(stream);
+      }
+
+      if (preferredLanguageMatches.length > 0 || sourceLanguage || releaseLanguages.length > 0) {
+        // console.log('[LANGUAGE] Stream classification', {
+        //   title: result.title,
+        //   preferredLanguageMatches,
+        //   parserLanguages: releaseLanguages,
+        //   indexerLanguage: sourceLanguage,
+        //   indexer: result.indexer,
+        //   indexerId: result.indexerId,
+        //   preferredLanguageHit,
+        // });
+      }
+    });
+
+    const streams = instantStreams.concat(verifiedStreams, regularStreams);
 
     // Log cached streams count (only relevant for NZBDav mode)
     if (STREAMING_MODE !== 'native') {
@@ -2878,22 +3549,30 @@ async function handleEasynewsNzbDownload(req, res) {
 }
 
 async function handleNzbdavStream(req, res) {
-  const { downloadUrl, type = 'movie', id = '', title = 'NZB Stream' } = req.query;
+  let { downloadUrl, type = 'movie', id = '', title = 'NZB Stream' } = req.query;
   const easynewsPayload = typeof req.query.easynewsPayload === 'string' ? req.query.easynewsPayload : null;
   const declaredSize = Number(req.query.size);
 
-  if (!downloadUrl) {
-    res.status(400).json({ error: 'downloadUrl query parameter is required' });
+  const historyNzoId = req.query.historyNzoId;
+  if (!downloadUrl && !historyNzoId) {
+    res.status(400).json({ error: 'downloadUrl or historyNzoId query parameter is required' });
     return;
+  }
+  if (!downloadUrl && historyNzoId) {
+    downloadUrl = `history:${historyNzoId}`;
   }
 
   try {
     const category = nzbdavService.getNzbdavCategory(type);
     const requestedEpisode = parseRequestedEpisode(type, id, req.query || {});
     const cacheKey = nzbdavService.buildNzbdavCacheKey(downloadUrl, category, requestedEpisode);
-    let existingSlotHint = req.query.historyNzoId
+    let existingSlotHint = historyNzoId
       ? {
+<<<<<<< HEAD
         nzoId: req.query.historyNzoId,
+=======
+        nzoId: historyNzoId,
+>>>>>>> upstream/master
         jobName: req.query.historyJobName,
         category: req.query.historyCategory
       }
@@ -3010,7 +3689,7 @@ async function handleNzbdavStream(req, res) {
   }
 }
 
-['/:token/nzb/stream', '/nzb/stream'].forEach((route) => {
+['/:token/nzb/stream/:filename', '/nzb/stream/:filename', '/:token/nzb/stream', '/nzb/stream'].forEach((route) => {
   app.get(route, handleNzbdavStream);
   app.head(route, handleNzbdavStream);
 });

@@ -1,10 +1,11 @@
 const externalApi = require('../../utils/externalApi');
 const { triageNzbs } = require('./index');
+const { getRandomUserAgent } = require('../../utils/userAgent');
 
-const DEFAULT_TIME_BUDGET_MS = 45000;
+const DEFAULT_TIME_BUDGET_MS = 40000;
 const DEFAULT_MAX_CANDIDATES = 25;
 const DEFAULT_DOWNLOAD_CONCURRENCY = 8;
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15000;
 const TIMEOUT_ERROR_CODE = 'TRIAGE_TIMEOUT';
 
 function normalizeTitle(title) {
@@ -115,20 +116,31 @@ function summarizeDecision(decision) {
   const warnings = Array.isArray(decision?.warnings) ? decision.warnings : [];
   const archiveFindings = Array.isArray(decision?.archiveFindings) ? decision.archiveFindings : [];
 
+  // Check if we have a 7z that couldn't be verified (untested compression)
+  const hasSevenZipUntested = archiveFindings.some((finding) => {
+    const label = String(finding?.status || '').toLowerCase();
+    return label === 'sevenzip-untested';
+  }) || warnings.some((warning) => String(warning || '').toLowerCase().includes('sevenzip-untested'));
+
   let status = 'blocked';
   if (decision?.decision === 'accept' && blockers.length === 0) {
-    const positiveFinding = archiveFindings.some((finding) => {
-      const label = String(finding?.status || '').toLowerCase();
-      return label === 'rar-stored' || label === 'sevenzip-stored' || label === 'segment-ok';
-    });
-    if (positiveFinding) {
-      status = 'verified';
+    // For 7z-untested, always mark as unverified_7z regardless of segment-ok findings
+    if (hasSevenZipUntested) {
+      status = 'unverified_7z';
     } else {
-      status = 'unverified';
+      const positiveFinding = archiveFindings.some((finding) => {
+        const label = String(finding?.status || '').toLowerCase();
+        return label === 'rar-stored' || label === 'sevenzip-stored' || label === 'segment-ok';
+      });
+      if (positiveFinding) {
+        status = 'verified';
+      } else {
+        status = 'unverified';
+      }
     }
   }
 
-  // Flag unverified outcomes that are 7z-only so downstream caching can treat them as complete
+  // Flag other unverified outcomes that are 7z-only so downstream caching can treat them as complete
   if (status === 'unverified') {
     const sevenZipFlag = archiveFindings.some((finding) => {
       const label = String(finding?.status || '').toLowerCase();
@@ -302,7 +314,7 @@ async function triageAndRank(nzbResults, options = {}) {
           signal: abortController.signal,
           headers: {
             Accept: 'application/x-nzb,text/xml;q=0.9,*/*;q=0.8',
-            // Note: externalApi will adhere to the global/service UA, but we can override if needed
+            'User-Agent': getRandomUserAgent(),
           },
           maxContentLength: 50 * 1024 * 1024, // 50MB limit for NZB files
           transitional: { silentJSONParsing: true, forcedJSONParsing: false },
