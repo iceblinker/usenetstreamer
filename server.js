@@ -1161,13 +1161,8 @@ function manifestHandler(req, res) {
     logo: `${ADDON_BASE_URL.replace(/\/$/, '')}/assets/icon.png`,
     resources,
     types: ['movie', 'series', 'channel', 'tv'],
-<<<<<<< HEAD
-    catalogs: [],
-    idPrefixes: ['tt', 'tvdb', 'pt']
-=======
     catalogs,
     idPrefixes
->>>>>>> upstream/master
   });
 }
 
@@ -1887,29 +1882,6 @@ async function streamHandler(req, res) {
       const shouldAddTextSearch = shouldForceTextSearch || (!INDEXER_MANAGER_STRICT_ID_MATCH && !incomingTvdbId);
 
       if (shouldAddTextSearch) {
-<<<<<<< HEAD
-        const textQueryCandidate = textQueryParts.join(' ').trim();
-        const isEpisodeOnly = /^s\d{2}e\d{2}$/i.test(textQueryCandidate) && !movieTitle;
-        const isYearOnly = /^\d{4}$/.test(textQueryCandidate);
-        if (strictTextMode && isEpisodeOnly) {
-          console.log(`${INDEXER_LOG_PREFIX} Skipping episode-only text plan (no title)`);
-        } else if (strictTextMode && isYearOnly && (!movieTitle || !movieTitle.trim())) {
-          console.log(`${INDEXER_LOG_PREFIX} Skipping year-only text plan (strict mode, no title)`);
-        } else {
-          // Only use fallback identifier if we don't have TMDb titles coming
-          const hasTmdbTitles = metaSources.some(s => s?._tmdbTitles?.length > 0);
-          const fallbackIdentifier = hasTmdbTitles ? null : (incomingImdbId || baseIdentifier);
-          textQueryFallbackValue = (textQueryCandidate || fallbackIdentifier || '').trim();
-          if (textQueryFallbackValue) {
-            const addedTextPlan = addPlan('search', { rawQuery: textQueryFallbackValue });
-            if (addedTextPlan) {
-              console.log(`${INDEXER_LOG_PREFIX} Added text search plan`, { query: textQueryFallbackValue });
-            } else {
-              console.log(`${INDEXER_LOG_PREFIX} Text search plan already present`, { query: textQueryFallbackValue });
-            }
-          } else {
-            console.log(`${INDEXER_LOG_PREFIX} Skipping text search plan; will use TMDb titles instead`);
-=======
         const hasTmdbTitles = metaSources.some(s => s?._tmdbTitles?.length > 0);
         const hasHumanTitleMeta = Boolean(movieTitle && movieTitle.trim());
         if (!hasTmdbTitles && !hasHumanTitleMeta) {
@@ -1944,7 +1916,6 @@ async function streamHandler(req, res) {
             } else {
               console.log(`${INDEXER_LOG_PREFIX} Skipping text search plan (empty after ASCII normalization); will use TMDb titles instead`);
             }
->>>>>>> upstream/master
           }
         }
 
@@ -2724,13 +2695,9 @@ async function streamHandler(req, res) {
       const sizeString = sizeInGB ? `${sizeInGB} GB` : 'Size Unknown';
       const releaseInfo = result.release || {};
       const releaseLanguages = Array.isArray(releaseInfo.languages) ? releaseInfo.languages : [];
-<<<<<<< HEAD
-      const sourceLanguage = result.language || null;
-=======
       const releaseLanguageLabels = resolveLanguageLabels(releaseLanguages);
       const sourceLanguage = result.language || null;
       const sourceLanguageLabel = resolveLanguageLabel(sourceLanguage);
->>>>>>> upstream/master
       const qualityMatch = result.title?.match(/(4320p|2160p|1440p|1080p|720p|576p|540p|480p|360p|240p|8k|4k|uhd)/i);
       const detectedResolutionToken = releaseInfo.resolution
         || (qualityMatch ? normalizeResolutionToken(qualityMatch[0]) : null);
@@ -2747,13 +2714,6 @@ async function streamHandler(req, res) {
       });
       const qualitySummary = qualityParts.join(' ');
       const quality = resolutionBadge || qualityLabel || '';
-<<<<<<< HEAD
-      const languageLabel = releaseLanguages.length > 0 ? releaseLanguages.join(', ') : null;
-      const preferredLanguageMatches = activePreferredLanguages.length > 0
-        ? getPreferredLanguageMatches(result, activePreferredLanguages)
-        : [];
-      const matchedPreferredLanguage = preferredLanguageMatches.length > 0 ? preferredLanguageMatches[0] : null;
-=======
       const languageLabel = releaseLanguageLabels.length > 0
         ? releaseLanguageLabels.join(', ')
         : (sourceLanguageLabel || null);
@@ -2762,7 +2722,6 @@ async function streamHandler(req, res) {
         : [];
       const preferredLanguageLabels = resolveLanguageLabels(preferredLanguageMatches.map(resolveLanguageLabel));
       const matchedPreferredLanguage = preferredLanguageLabels.length > 0 ? preferredLanguageLabels[0] : null;
->>>>>>> upstream/master
       const preferredLanguageHit = preferredLanguageMatches.length > 0;
 
       const baseParams = new URLSearchParams({
@@ -2815,235 +2774,6 @@ async function streamHandler(req, res) {
       }
       let triagePriority = 1;
       let triageTag = null;
-<<<<<<< HEAD
-
-      if (triageStatus === 'verified') {
-        triagePriority = 0;
-        triageTag = '✅';
-      } else if (triageStatus === 'unverified' || triageStatus === 'unverified_7z') {
-        triageTag = '⚠️';
-      } else if (triageStatus === 'blocked') {
-        triagePriority = 2;
-        triageTag = '🚫';
-      } else if (triageStatus === 'fetch-error') {
-        triagePriority = 2;
-        triageTag = '⚠️';
-      } else if (triageStatus === 'error') {
-        triagePriority = 2;
-        triageTag = '⚠️';
-      } else if (triageStatus === 'pending' || triageStatus === 'skipped') {
-        if (triageOutcome?.timedOut) triageTag = '⏱️';
-      }
-
-      const archiveFindings = triageInfo?.archiveFindings || [];
-      const archiveStatuses = archiveFindings.map((finding) => String(finding?.status || '').toLowerCase());
-      const archiveFailureTokens = new Set([
-        'rar-compressed',
-        'rar-encrypted',
-        'rar-solid',
-        'rar5-unsupported',
-        'sevenzip-unsupported',
-        'archive-not-found',
-        'archive-no-segments',
-        'rar-insufficient-data',
-        'rar-header-not-found',
-      ]);
-      const passedArchiveCheck = archiveStatuses.some((status) => status === 'rar-stored' || status === 'sevenzip-stored');
-      const failedArchiveCheck = (triageInfo?.blockers || []).some((blocker) => archiveFailureTokens.has(blocker))
-        || archiveStatuses.some((status) => archiveFailureTokens.has(status));
-      let archiveCheckStatus = 'not-run';
-      if (triageInfo) {
-        if (failedArchiveCheck) archiveCheckStatus = 'failed';
-        else if (passedArchiveCheck) archiveCheckStatus = 'passed';
-        else if (archiveFindings.length > 0) archiveCheckStatus = 'inconclusive';
-      }
-
-      const missingArticlesFailure = (triageInfo?.blockers || []).includes('missing-articles')
-        || archiveStatuses.includes('segment-missing');
-      const missingArticlesSuccess = archiveStatuses.includes('segment-ok')
-        || archiveStatuses.includes('sevenzip-untested');
-      let missingArticlesStatus = 'not-run';
-      if (triageInfo) {
-        if (missingArticlesFailure) missingArticlesStatus = 'failed';
-        else if (missingArticlesSuccess) missingArticlesStatus = 'passed';
-        else if (archiveFindings.length > 0) missingArticlesStatus = 'inconclusive';
-      }
-
-      if (triageApplied || triageDerivedFromTitle) {
-        // console.log('[STREMIO][TRIAGE] Stream decision', {
-        //   title: result.title,
-        //   downloadUrl: result.downloadUrl,
-        //   indexer: result.indexer,
-        //   triageStatus,
-        //   triageApplied,
-        //   triageDerivedFromTitle,
-        //   blockers: triageInfo?.blockers || [],
-        //   warnings: triageInfo?.warnings || [],
-        //   archiveFindings,
-        //   archiveCheckStatus,
-        //   missingArticlesStatus,
-        //   timedOut: Boolean(triageOutcome?.timedOut),
-        //   decisionSource: triageApplied ? 'direct' : 'title-fallback',
-        // });
-      }
-
-      if (historySlot?.nzoId) {
-        baseParams.set('historyNzoId', historySlot.nzoId);
-        if (historySlot.jobName) {
-          baseParams.set('historyJobName', historySlot.jobName);
-        }
-        if (historySlot.category) {
-          baseParams.set('historyCategory', historySlot.category);
-        }
-      }
-
-      const tokenSegment = ADDON_SHARED_SECRET ? `/${ADDON_SHARED_SECRET}` : '';
-      const streamUrl = `${addonBaseUrl}${tokenSegment}/nzb/stream?${baseParams.toString()}`;
-      const tags = [];
-      if (triageTag) tags.push(triageTag);
-      if (isInstant && STREAMING_MODE !== 'native') tags.push('⚡ Instant');
-      if (preferredLanguageMatches.length > 0) {
-        preferredLanguageMatches.forEach((language) => tags.push(language));
-      }
-      // quality summary now part of name; keep tags focused on status/language/size
-      if (languageLabel) tags.push(`🌐 ${languageLabel}`);
-      if (sizeString) tags.push(sizeString);
-      const addonLabel = ADDON_NAME || DEFAULT_ADDON_NAME;
-      const name = qualitySummary ? `${addonLabel} ${qualitySummary}` : addonLabel;
-
-      // Build behavior hints based on streaming mode
-      let behaviorHints;
-      if (STREAMING_MODE === 'native') {
-        // Native mode: minimal behaviorHints for Stremio v5 native NZB streaming
-        behaviorHints = {
-          bingeGroup: `usenetstreamer-${detectedResolutionToken || 'unknown'}`,
-          videoSize: result.size || undefined,
-          filename: result.title || undefined,
-        };
-      } else {
-        // NZBDav mode: existing WebDAV-based streaming
-        behaviorHints = {
-          notWebReady: true,
-          externalPlayer: {
-            isRequired: false,
-            name: 'NZBDav Instant Stream'
-          }
-        };
-        if (isInstant) {
-          behaviorHints.cached = true;
-          if (historySlot) {
-            behaviorHints.cachedFromHistory = true;
-          }
-        }
-      }
-
-      if (triageApplied && triageLogCount < 10) {
-        console.log('[NZB TRIAGE] Stream candidate status', {
-          title: result.title,
-          downloadUrl: result.downloadUrl,
-          status: triageStatus,
-          triageApplied,
-          triagePriority,
-          blockers: triageInfo?.blockers || [],
-          warnings: triageInfo?.warnings || [],
-          archiveFindings: triageInfo?.archiveFindings || [],
-          archiveCheckStatus,
-          missingArticlesStatus,
-          timedOut: Boolean(triageOutcome?.timedOut)
-        });
-        triageLogCount += 1;
-      } else if (!triageApplied) {
-        // Skip logging for streams that were never part of the triage batch
-      } else if (!triageLogSuppressed) {
-        console.log('[NZB TRIAGE] Additional stream triage logs suppressed');
-        triageLogSuppressed = true;
-      }
-
-      // Build the stream object based on streaming mode
-      let stream;
-      if (STREAMING_MODE === 'native') {
-        // Native mode: Stremio v5 native NZB streaming
-        const nntpServers = buildNntpServersArray();
-        stream = {
-          name,
-          description: `${result.title}\n${result.indexer} • ${sizeString}\n${tags.filter(Boolean).join(' • ')}`,
-          nzbUrl: result.downloadUrl,
-          servers: nntpServers.length > 0 ? nntpServers : undefined,
-          url: undefined,
-          infoHash: undefined,
-          behaviorHints,
-        };
-      } else {
-        // NZBDav mode: WebDAV-based streaming
-        stream = {
-          title: `${result.title}\n${tags.filter(Boolean).join(' • ')}\n${result.indexer}`,
-          name,
-          url: streamUrl,
-          behaviorHints,
-          meta: {
-            originalTitle: result.title,
-            indexer: result.indexer,
-            size: result.size,
-            quality,
-            age: result.age,
-            type: 'nzb',
-            cached: Boolean(isInstant),
-            cachedFromHistory: Boolean(historySlot),
-            languages: releaseLanguages,
-            indexerLanguage: sourceLanguage,
-            resolution: detectedResolutionToken || null,
-            preferredLanguageMatch: preferredLanguageHit,
-            preferredLanguageName: matchedPreferredLanguage,
-            preferredLanguageNames: preferredLanguageMatches,
-          }
-        };
-
-        // Add health check metadata for NZBDav mode
-        if (triageTag || triageInfo || triageOutcome?.timedOut || !triageApplied) {
-          if (triageInfo) {
-            stream.meta.healthCheck = {
-              status: triageStatus,
-              blockers: triageInfo.blockers || [],
-              warnings: triageInfo.warnings || [],
-              fileCount: triageInfo.fileCount,
-              archiveCheck: archiveCheckStatus,
-              missingArticlesCheck: missingArticlesStatus,
-              applied: triageApplied,
-              inheritedFromTitle: triageDerivedFromTitle,
-            };
-            stream.meta.healthCheck.archiveFindings = archiveFindings;
-            if (triageInfo.sourceDownloadUrl) {
-              stream.meta.healthCheck.sourceDownloadUrl = triageInfo.sourceDownloadUrl;
-            }
-          } else {
-            stream.meta.healthCheck = {
-              status: triageOutcome?.timedOut ? 'pending' : 'not-run',
-              applied: false,
-            };
-          }
-        }
-      }
-
-      if (isInstant) {
-        instantStreams.push(stream);
-      } else {
-        regularStreams.push(stream);
-      }
-
-      if (preferredLanguageMatches.length > 0 || sourceLanguage || releaseLanguages.length > 0) {
-        // console.log('[LANGUAGE] Stream classification', {
-        //   title: result.title,
-        //   preferredLanguageMatches,
-        //   parserLanguages: releaseLanguages,
-        //   indexerLanguage: sourceLanguage,
-        //   indexer: result.indexer,
-        //   indexerId: result.indexerId,
-        //   preferredLanguageHit,
-        // });
-      }
-    });
-=======
->>>>>>> upstream/master
 
       if (triageStatus === 'verified') {
         triagePriority = 0;
@@ -3568,11 +3298,7 @@ async function handleNzbdavStream(req, res) {
     const cacheKey = nzbdavService.buildNzbdavCacheKey(downloadUrl, category, requestedEpisode);
     let existingSlotHint = historyNzoId
       ? {
-<<<<<<< HEAD
-        nzoId: req.query.historyNzoId,
-=======
         nzoId: historyNzoId,
->>>>>>> upstream/master
         jobName: req.query.historyJobName,
         category: req.query.historyCategory
       }

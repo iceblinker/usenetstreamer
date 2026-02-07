@@ -330,11 +330,7 @@ function filterUsableConfigs(configs = [], { requireEnabled = true, requireApiKe
   });
 }
 
-<<<<<<< HEAD
 
-
-=======
->>>>>>> upstream/master
 function applyTokenToParams(token, params) {
   if (!token || typeof token !== 'string') return;
   const match = token.match(/^\{([^:]+):(.*)\}$/);
@@ -370,21 +366,13 @@ function applyTokenToParams(token, params) {
 
 function buildSearchParams(plan) {
   const params = {};
-<<<<<<< HEAD
 
-=======
-  
->>>>>>> upstream/master
   // Determine if this is an ID-based search (has imdbid, tmdbid, or tvdbid tokens)
   const hasIdToken = Array.isArray(plan?.tokens) && plan.tokens.some(token => {
     const match = token?.match(/^\{([^:]+):/);
     return match && ['imdbid', 'tmdbid', 'tvdbid'].includes(match[1].trim().toLowerCase());
   });
-<<<<<<< HEAD
 
-=======
-  
->>>>>>> upstream/master
   // For movie/TV searches:
   // - Use t=movie/tvsearch ONLY if we have ID tokens (imdbid, tmdbid, tvdbid)
   // - Otherwise use t=search with category filters (Newznab standard: https://newznab.readthedocs.io/en/latest/misc/api.html#predefined-categories)
@@ -407,10 +395,7 @@ function buildSearchParams(plan) {
   } else {
     params.t = 'search';
   }
-<<<<<<< HEAD
-=======
-  
->>>>>>> upstream/master
+
   if (Array.isArray(plan?.tokens)) {
     plan.tokens.forEach((token) => applyTokenToParams(token, params));
   }
